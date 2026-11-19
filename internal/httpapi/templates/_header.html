@@ -16,7 +16,7 @@
   --r-card:28px; --r-panel:20px;
 }
 * { box-sizing:border-box; }
-html { background:var(--bg); }
+html { background:var(--bg); scroll-padding-top:72px; } /* anchors (#m12) land below the sticky bar */
 body { margin:0; background:var(--bg); color:var(--fg); font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","Hiragino Sans","Hiragino Kaku Gothic ProN","Noto Sans JP",Inter,"Yu Gothic UI","Segoe UI",system-ui,sans-serif; font-size:14px; line-height:1.43; letter-spacing:-.016em; -webkit-font-smoothing:antialiased; }
 a { color:var(--accent); text-decoration:none; }
 a:hover { text-decoration:underline; }
@@ -57,6 +57,18 @@ td b { font-weight:600; color:var(--fg); }
 .tile b { font-size:28px; line-height:1.1; font-weight:600; letter-spacing:.007em; }
 .tile span { font-size:12px; color:var(--muted); margin-top:6px; }
 
+/* rating selector: modes as a segmented control, characters as chips */
+.scopes { display:flex; flex-direction:column; gap:12px; margin:-8px 0 24px; }
+.seg { display:inline-flex; align-self:flex-start; max-width:100%; overflow-x:auto; gap:2px; padding:3px; background:var(--surface); border-radius:9999px; }
+.seg a { flex:none; padding:7px 18px; border-radius:9999px; color:var(--fg2); font-size:14px; white-space:nowrap; }
+.seg a:hover { color:var(--fg); text-decoration:none; }
+.seg a.on { background:var(--fg); color:#000; font-weight:600; }
+.chips { display:flex; gap:6px; align-items:center; overflow-x:auto; padding-bottom:2px; scrollbar-width:thin; }
+.chips .muted { flex:none; font-size:12px; margin-right:4px; }
+.chips a { flex:none; padding:4px 12px; border:1px solid var(--line); border-radius:9999px; color:var(--fg2); font-size:12px; white-space:nowrap; }
+.chips a:hover { border-color:var(--outline); color:var(--fg); text-decoration:none; }
+.chips a.on { border-color:var(--accent); color:var(--accent); }
+
 /* podium on the ranking page */
 .podium { display:grid; grid-template-columns:1.4fr 1fr 1fr; gap:12px; margin-bottom:12px; }
 .podium a.card { display:flex; flex-direction:column; justify-content:space-between; min-height:200px; padding:28px; border-radius:var(--r-card); background:var(--surface); color:var(--fg); text-decoration:none; }
@@ -70,6 +82,20 @@ td b { font-weight:600; color:var(--fg); }
 .podium .first .rate { font-size:80px; letter-spacing:-.045em; }
 .podium .meta { font-size:12px; color:var(--muted); margin-top:8px; }
 @media (max-width:720px) { .podium { grid-template-columns:1fr 1fr; } .podium a.first { grid-column:1/-1; } .podium .first .rate { font-size:64px; } h1 { font-size:32px; } }
+
+/* one participant per line, never broken: on a phone the table scrolls
+   sideways inside its panel instead of wrapping names letter by letter */
+.ent, .nw { white-space:nowrap; }
+tr:has(input) td { vertical-align:middle; }
+.row > label:has(> input[type=checkbox]) { padding-bottom:11px; }
+@media (max-width:720px) {
+  nav { position:static; gap:4px 16px; }
+  nav .tools { margin-left:0; }
+  html { scroll-padding-top:0; }
+  main { padding-top:28px; }
+  .wrap { border-radius:var(--r-panel); }
+  td:first-child, th:first-child { padding-left:8px; }
+}
 
 .up { color:var(--up); } .down { color:var(--down); }
 .win { font-weight:600; }

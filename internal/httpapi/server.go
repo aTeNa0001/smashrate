@@ -371,18 +371,19 @@ func writeErr(w http.ResponseWriter, status int, err error) {
 type scopeOption struct {
 	Scope string
 	Label string
+	Char  bool // a per-character rating (shown in its own row)
 }
 
 func (s *Server) scopeOptions() []scopeOption {
 	opts := []scopeOption{
-		{core.ScopeOverall, "総合"},
-		{core.ScopeMode(core.Mode1v1), "1on1"},
-		{core.ScopeMode(core.ModeFFA), "乱闘"},
-		{core.ScopeMode(core.ModeTeam), "チーム"},
+		{core.ScopeOverall, "総合", false},
+		{core.ScopeMode(core.Mode1v1), "1on1", false},
+		{core.ScopeMode(core.ModeFFA), "乱闘", false},
+		{core.ScopeMode(core.ModeTeam), "チーム", false},
 	}
 	usage, _ := s.core.CharacterUsage()
 	for _, u := range usage {
-		opts = append(opts, scopeOption{core.ScopeChar(u.Key), u.Name})
+		opts = append(opts, scopeOption{core.ScopeChar(u.Key), u.Name, true})
 	}
 	return opts
 }

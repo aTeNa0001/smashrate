@@ -1147,10 +1147,13 @@ type CharacterUsage struct {
 	Wins  int
 }
 
-// CharacterUsage aggregates character picks across all players.
+// CharacterUsage aggregates character picks across all players, over rated
+// matches only: a CPU fighter's pick is not a player's, and a win against a
+// CPU is not counted anywhere else either (the ranking's character list is
+// built from this, so a character only CPUs played must not appear).
 func (c *Core) CharacterUsage() ([]CharacterUsage, error) {
 	rows, err := c.db.Query(`SELECT e.character, COUNT(*), SUM(e.rank = 1) FROM entries e JOIN matches m ON m.id = e.match_id
-		WHERE m.deleted = 0 AND e.character != '' GROUP BY e.character ORDER BY COUNT(*) DESC`)
+		WHERE m.deleted = 0 AND m.rated = 1 AND e.cpu = 0 AND e.character != '' GROUP BY e.character ORDER BY COUNT(*) DESC`)
 	if err != nil {
 		return nil, err
 	}

@@ -60,6 +60,13 @@ func TestCPUMatchesAreKeptButNotRated(t *testing.T) {
 	if len(ms) != 2 || ms[0].Rated || !ms[1].Rated {
 		t.Fatalf("matches: %+v", ms)
 	}
+	// character usage (and the ranking's character list built from it)
+	// counts rated matches only: yoshi and kirby were only played by CPUs,
+	// marth only against them
+	usage, _ := c.CharacterUsage()
+	if len(usage) != 0 {
+		t.Fatalf("usage from a CPU match: %+v", usage)
+	}
 }
 
 func TestSetEvidence(t *testing.T) {

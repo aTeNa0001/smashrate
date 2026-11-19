@@ -34,7 +34,7 @@
 {{if $s.Modes}}<h2>形式別</h2>
 <div class="wrap"><table>
 <tr><th>形式</th><th class="n">サブレート</th><th class="n">試合</th><th class="n">勝</th><th class="n">勝率</th></tr>
-{{range $s.Modes}}<tr><td>{{modeName .Mode}}</td><td class="n"><b>{{.Display}}</b></td><td class="n">{{.Games}}</td><td class="n">{{.Wins}}</td><td class="n">{{pct .WinRate}}</td></tr>{{end}}
+{{range $s.Modes}}<tr><td class="nw">{{modeName .Mode}}</td><td class="n"><b>{{.Display}}</b></td><td class="n">{{.Games}}</td><td class="n">{{.Wins}}</td><td class="n">{{pct .WinRate}}</td></tr>{{end}}
 </table></div>{{end}}
 
 {{if $s.Characters}}<h2>使用キャラ</h2>
@@ -52,6 +52,6 @@
 <h2>最近の対戦</h2>
 <div class="wrap"><table>
 <tr><th>日時</th><th>形式</th><th>参加者</th></tr>
-{{range $s.Recent}}<tr><td>{{date .PlayedAt}}</td><td>{{modeName .Mode}}</td><td>{{template "entries" .Entries}}</td></tr>{{end}}
+{{range $s.Recent}}<tr><td>{{date .PlayedAt}}</td><td class="nw">{{modeName .Mode}}{{if not .Rated}}<br><span class="muted">CPU戦</span>{{end}}</td><td>{{template "entries" .Entries}}</td></tr>{{end}}
 </table></div>
 {{template "footer" .}}
