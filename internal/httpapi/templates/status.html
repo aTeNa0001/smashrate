@@ -1,6 +1,6 @@
 {{template "header" .}}
-<h1>状態 <span class="muted" style="font-size:13px;font-weight:400">smashrate {{.Version}}</span></h1>
-<div>
+<h1>状態 <span class="muted">smashrate {{.Version}}</span></h1>
+<div class="tiles">
   <div class="tile"><b>{{.Players}}</b><span>登録プレイヤー</span></div>
   {{with .LastMatch}}<div class="tile"><b>{{date .PlayedAt}}</b><span>最後の試合 #{{.ID}}（{{.Source}}）</span></div>{{else}}<div class="tile"><b>—</b><span>試合はまだ無い</span></div>{{end}}
 </div>
@@ -11,9 +11,9 @@
 {{else}}{{$s := .Status}}
 <h2>キャプチャが今見ている映像</h2>
 <p class="muted">約 2 秒ごとに更新。これがリザルト画面のときに自動記録が走ります。</p>
-<img id="live" src="/api/vision/snapshot" alt="キャプチャの最新フレーム" style="max-width:100%;border:1px solid var(--line);background:#000">
+<img id="live" src="/api/vision/snapshot" alt="キャプチャの最新フレーム" class="shot">
 <script>setInterval(function(){ var i=document.getElementById('live'); i.src='/api/vision/snapshot?t='+Date.now(); }, 2000);</script>
-{{if .Done}}<div class="err" style="border-color:var(--ok)">{{.Done}}</div>{{end}}
+{{if .Done}}<div class="err ok">{{.Done}}</div>{{end}}
 {{if .Error}}<div class="err">{{.Error}}</div>{{end}}
 <form method="post" action="/learn/screen" class="row" style="margin-top:10px">
   <span class="muted">上の映像がリザルト画面なのに検出されないとき:</span>

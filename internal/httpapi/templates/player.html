@@ -1,7 +1,7 @@
 {{template "header" .}}
 {{$s := .S}}
 <h1>{{$s.Player.Name}}</h1>
-<div>
+<div class="tiles">
   <div class="tile"><b>{{$s.Overall.Display}}</b><span>総合レート{{if $s.Rank}}（{{$s.Rank}}位）{{end}}</span></div>
   <div class="tile"><b>{{pct $s.Overall.WinRate}}</b><span>勝率 {{$s.Overall.Wins}}/{{$s.Overall.Games}}</span></div>
   <div class="tile"><b>{{if gt $s.CurrentStreak 0}}{{$s.CurrentStreak}}連勝{{else if lt $s.CurrentStreak 0}}{{mul $s.CurrentStreak -1}}連敗{{else}}—{{end}}</b><span>現在 / 最長 {{$s.BestStreak}}連勝</span></div>

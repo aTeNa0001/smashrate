@@ -1,5 +1,5 @@
 {{template "header" .}}
-<h1>ランキング <span class="muted" style="font-size:15px;font-weight:400">{{.ScopeLabel}}</span></h1>
+<h1>ランキング <span class="muted">{{.ScopeLabel}}</span></h1>
 <form method="get" action="/" class="row" style="margin-bottom:12px">
   <label>表示するレート <select id="scope" name="scope" onchange="this.form.submit()">{{$cur := .Scope}}{{range .Scopes}}<option value="{{.Scope}}" {{if eq .Scope $cur}}selected{{end}}>{{.Label}}</option>{{end}}</select></label>
   <noscript><button type="submit">表示</button></noscript>
@@ -8,6 +8,9 @@
 ./smashrate.exe vision teach -image C:/smashrate/shot_4p.png -players 4</pre><span class="muted">いまキャプチャが見ている映像は <a href="/status">状態ページ</a> で確認できます。</span></div>{{end}}
 {{if .PendingCount}}<div class="err">自動で読めなかった画像が {{.PendingCount}} 件あります。<a href="/learn">学習ページ</a>でラベルを付けると以後は自動で認識します。</div>{{end}}
 {{if not .Leaderboard}}<p class="muted">このレートにはまだ対戦が記録されていません。<a href="/record">手動記録</a>から始めるか、キャプチャ監視を有効にしてください。</p>{{end}}
+{{if .Leaderboard}}<div class="podium">{{range $i, $r := .Leaderboard}}{{if lt $i 3}}
+<a class="card{{if eq $i 0}} first{{end}}" href="/players/{{$r.Player.Name}}"><span class="place">{{if eq $i 0}}1ST{{else if eq $i 1}}2ND{{else}}3RD{{end}}</span><span><span class="name">{{$r.Player.Name}}</span><span class="rate" style="display:block;margin-top:10px">{{$r.Display}}</span><span class="meta" style="display:block">{{$r.Games}} 試合 · 勝率 {{pct $r.WinRate}}</span></span></a>{{end}}{{end}}
+</div>{{end}}
 <div class="wrap"><table>
 <tr><th class="n">#</th><th>プレイヤー</th><th class="n">レート</th><th class="n">試合</th><th class="n">勝</th><th class="n">勝率</th><th class="n">μ</th><th class="n">σ</th></tr>
 {{range $i, $r := .Leaderboard}}<tr>
