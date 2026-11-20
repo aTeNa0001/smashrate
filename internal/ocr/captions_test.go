@@ -67,3 +67,26 @@ func TestMatchCharacterRejectsGarbledCaptions(t *testing.T) {
 		}
 	}
 }
+
+func TestMatchNamePrefixTakesAGarbledTail(t *testing.T) {
+	known := []string{"はるか", "あかなはらや", "つゆだく", "ゆげどおしをまたあか", "レンジでチンたなはわ"}
+	for text, want := range map[string]string{
+		"あかなワ":  "あかなはらや", // live 2026-11-21
+		"あかなは":  "あかなはらや",
+		"っゆだ":   "つゆだく", // folded
+		"レンシで1": "レンジでチンたなはわ",
+	} {
+		if got := MatchNamePrefix(text, known); got != want {
+			t.Errorf("%q: got %q, want %q", text, got, want)
+		}
+	}
+	for _, text := range []string{"あか", "たろう", "あかなはらやまだ", ""} {
+		if got := MatchNamePrefix(text, known); got != "" {
+			t.Errorf("%q must stay a new name, got %q", text, got)
+		}
+	}
+	// two known names share the start: ambiguous, nothing is guessed
+	if got := MatchNamePrefix("あかなワ", append(known, "あかなし")); got != "" {
+		t.Errorf("ambiguous prefix matched %q", got)
+	}
+}

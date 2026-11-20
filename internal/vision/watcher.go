@@ -211,6 +211,12 @@ func (w *Watcher) readTag(crops []image.Image, hashes []uint64, need int) (name 
 	if first == "" {
 		return "", false, false
 	}
+	// the start right and the tail garbled: an existing player, not a new one
+	if m := ocr.MatchNamePrefix(first, names); m != "" {
+		log.Printf("vision: name tag read as %q, taken as %s (same start)", first, m)
+		learnAll(m)
+		return m, false, false
+	}
 	p, err := w.core.GetOrCreatePlayer(first)
 	if err != nil {
 		log.Printf("vision: create player %q: %v", first, err)

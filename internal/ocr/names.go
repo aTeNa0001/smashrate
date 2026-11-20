@@ -313,3 +313,31 @@ var kanaFolder = func() *strings.Replacer {
 func FoldKana(s string) string { return kanaFolder.Replace(s) }
 
 var digitsAsLetters = strings.NewReplacer("0", "O", "1", "I", "2", "Z", "5", "S", "6", "G", "8", "B")
+
+// MatchNamePrefix is the last check before an unmatched reading becomes a
+// new player: OCR on the small tags of the narrow panels gets the start of
+// a name right and garbles the rest (2026-11-21: あかなはらや read as
+// "あかなワ", the same on two readings, and registered as a new player).
+// A reading of at least three characters whose first three, folded,
+// begin exactly one known name, and which is no longer than that name, is
+// taken as that player. With two or more such names it is ambiguous and
+// nothing is returned.
+func MatchNamePrefix(text string, candidates []string) string {
+	t := []rune(FoldKana(NormalizeName(text)))
+	if len(t) < 3 {
+		return ""
+	}
+	prefix := string(t[:3])
+	found := ""
+	for _, c := range candidates {
+		cr := []rune(FoldKana(NormalizeName(c)))
+		if len(cr) < 3 || string(cr[:3]) != prefix || len(t) > len(cr) {
+			continue
+		}
+		if found != "" && found != c {
+			return ""
+		}
+		found = c
+	}
+	return found
+}
