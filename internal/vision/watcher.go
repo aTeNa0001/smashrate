@@ -38,6 +38,12 @@ type Watcher struct {
 	lastRing time.Time // when the ring buffer last took a frame (see bursts.go)
 	ringN    int
 	tail     *tail // the screen saved after an appearance (see bursts.go)
+	// victory screen capture (see victory.go)
+	vFrames  int
+	vcap     *victoryCapture
+	vOnce    sync.Once
+	vq       chan victoryJob
+	vDropped int
 	notify   func(string)
 	ocr      ocr.Engine // nil = disabled
 
@@ -504,6 +510,7 @@ func (w *Watcher) Process(img image.Image) {
 	w.mu.Unlock()
 	w.ring(img, now)
 	w.saveTail(img, now)
+	w.victory(img, now)
 	if w.lastChange.IsZero() || Hamming(h, w.lastHash) > changedBits {
 		w.lastHash, w.lastChange = h, now
 	}
