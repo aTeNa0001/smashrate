@@ -107,6 +107,30 @@ func (d *Detector) readRank(img image.Image, r config.Region, sr *SlotReading) {
 	}
 }
 
+// readDroppingRank looks for a numeral that has not landed yet. On the
+// narrow 5-8 player panels the placements drop in from above, and when the
+// results screen is skipped at once the only frame seen can show them
+// still on their way (2026-11-21 04:29: 1P's 7 and 2P's 6 a tenth of the
+// screen above their place, unread, so the match was not recorded). The
+// same window is tried a step higher at a time; the first numeral that
+// matches is taken. Measured on 21 settled panels, a raised window never
+// matched a wrong numeral (it reads the right one or none).
+func (d *Detector) readDroppingRank(img image.Image, r config.Region, sr *SlotReading) {
+	for k := 1; k <= 7; k++ {
+		up := r
+		up.Y -= 0.02 * float64(k)
+		if up.Y < 0 {
+			return
+		}
+		var t SlotReading
+		d.readRank(img, up, &t)
+		if t.Rank > 0 {
+			sr.Rank, sr.RankHash, sr.RankDist = t.Rank, t.RankHash, t.RankDist
+			return
+		}
+	}
+}
+
 // TeachPage registers a page of a layout's results screen from a known
 // frame (see Teach for the arguments). The ready page teaches the screen
 // and the numerals; the detail page the screen, captions and name tags.
@@ -183,7 +207,21 @@ func mergeBurst(b *burst) (merged *Reading, identity *burstEntry) {
 		if e.reading.Page == PageReady {
 			continue
 		}
-		if identity == nil || e.count > identity.count || (e.count == identity.count && e.last.After(identity.last)) {
+		// the results page wins over the detail page whatever the counts:
+		// it is the page that shows everything (and the one people expect
+		// as evidence), and the panel colours that tell CPUs and teams
+		// apart were measured on it
+		better := identity == nil
+		if !better {
+			eRes, iRes := e.reading.Page == PageResults, identity.reading.Page == PageResults
+			switch {
+			case eRes != iRes:
+				better = eRes
+			default:
+				better = e.count > identity.count || (e.count == identity.count && e.last.After(identity.last))
+			}
+		}
+		if better {
 			identity = e
 		}
 	}

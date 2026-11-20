@@ -1,6 +1,9 @@
 package vision
 
-import "testing"
+import (
+	"testing"
+	"time"
+)
 
 func TestFillMissingRankInfersTheLeftoverPlacement(t *testing.T) {
 	slots := func(ranks ...int) *Reading {
@@ -33,5 +36,27 @@ func TestFillMissingRankInfersTheLeftoverPlacement(t *testing.T) {
 				t.Errorf("%v: slot %d inferred=%v", c.in, i, r.Slots[i].Inferred)
 			}
 		}
+	}
+}
+
+// When both pages were seen, the results page is the identity of the burst
+// (evidence image, panel colours), even if the detail page stayed longer.
+func TestMergeBurstPrefersTheResultsPage(t *testing.T) {
+	now := time.Now()
+	slots := func(rank int) []SlotReading {
+		return []SlotReading{{Port: 1, Rank: rank, Name: "A"}, {Port: 2, Rank: 3 - rank, Name: "B"}}
+	}
+	res := &Reading{Players: 2, Page: PageResults, Slots: slots(1)}
+	det := &Reading{Players: 2, Page: PageDetail, Slots: slots(0)}
+	b := &burst{readings: map[string]*burstEntry{
+		"res": {reading: res, count: 2, last: now},
+		"det": {reading: det, count: 40, last: now.Add(time.Second)},
+	}, order: []string{"res", "det"}}
+	merged, identity := mergeBurst(b)
+	if identity == nil || identity.reading.Page != PageResults {
+		t.Fatalf("identity page = %v, want the results page", identity)
+	}
+	if merged.Slots[0].Rank != 1 || merged.Slots[1].Rank != 2 {
+		t.Fatalf("ranks lost: %+v", merged.Slots)
 	}
 }

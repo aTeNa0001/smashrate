@@ -82,6 +82,13 @@ func hueDist(a, b float64) float64 {
 	return d
 }
 
+// sameTeamHue is how far apart two panels' hues may be and still be one
+// team colour. Teammates' panels are painted the very same colour (measured
+// within 1-2 degrees), while port colours 5-8 sit next to 1-4 on the wheel
+// (orange next to yellow, pink next to red, about 20-25 degrees apart): a
+// wider margin made a free-for-all tie between P3 and P5 a team battle.
+const sameTeamHue = 12
+
 // tiesAreTeams reports whether the players sharing a placement are
 // teammates: every tied group's panels are coloured (not CPU grey) and of
 // one colour. Any tied pair of different colours, or of grey panels,
@@ -105,7 +112,7 @@ func tiesAreTeams(img image.Image, layout config.Layout, ranks []int) bool {
 		}
 		for _, c := range cols[1:] {
 			h, ok := panelHue(img, layout, c)
-			if !ok || hueDist(h, h0) > 25 {
+			if !ok || hueDist(h, h0) > sameTeamHue {
 				return false
 			}
 		}

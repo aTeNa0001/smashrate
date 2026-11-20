@@ -239,6 +239,9 @@ func (d *Detector) Detect(img image.Image) (*Reading, bool) {
 				sr.CaptionTop = CaptionTop(img, layout, i)
 				_, _, rankRegion := SlotRegions(img, layout, i, false)
 				d.readRank(img, rankRegion, &sr)
+				if sr.Rank == 0 && slot.Rank.Y >= 0.1 {
+					d.readDroppingRank(img, rankRegion, &sr)
+				}
 			case PageReady:
 				d.readRank(img, readyRankRegion(slot), &sr)
 			default:
@@ -259,7 +262,12 @@ func (d *Detector) Detect(img image.Image) (*Reading, bool) {
 			sr.CharRegion, sr.NameRegion, _ = SlotRegions(img, layout, i, sr.Winner)
 
 			sr.NameHash = TagHash(img, Rect(b, sr.NameRegion))
-			if _, coloured := panelHue(img, layout, i); !coloured && !r.Team {
+			// panel colours were measured on the results page and on the
+			// 5-8 player detail page; elsewhere the sampled strip may not be
+			// the port colour, and calling every human a CPU there would
+			// silently unrate a match
+			greyKnown := page == PageResults || (page == PageDetail && r.Players >= 5)
+			if _, coloured := panelHue(img, layout, i); greyKnown && !coloured && !r.Team {
 				// a grey panel is a CPU (humans have their port colour): its
 				// tag is never a person, whatever it hashes or reads as
 				sr.Placeholder, sr.GreyPanel = true, true

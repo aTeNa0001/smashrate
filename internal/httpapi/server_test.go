@@ -114,6 +114,14 @@ func TestAuthGatesWrites(t *testing.T) {
 	if safeNext("//evil.example") != "/" || safeNext("https://evil") != "/" || safeNext("/matches") != "/matches" {
 		t.Fatal("safeNext")
 	}
+	for _, n := range []string{`/\evil.example`, "/\t/evil.example", "/\n/evil.example", `/\/evil.example`, "/%5C/x\\y"} {
+		if safeNext(n) != "/" {
+			t.Fatalf("safeNext(%q) = %q: browsers read it as another host", n, safeNext(n))
+		}
+	}
+	if safeNext("/?scope=char:mario") != "/?scope=char:mario" || safeNext("/players/%E3%81%82") != "/players/%E3%81%82" {
+		t.Fatal("safeNext must keep ordinary local paths")
+	}
 }
 
 func TestAPIRecordAndPages(t *testing.T) {
