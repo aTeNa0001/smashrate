@@ -9,6 +9,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"os"
 	"sort"
 	"strings"
 	"time"
@@ -38,7 +39,8 @@ func ScopeChar(key string) string { return "char:" + key }
 
 // Core is the application handle. It is safe for concurrent use.
 type Core struct {
-	db *sql.DB
+	db   *sql.DB
+	path string // the file it was opened from ("" or ":memory:" in tests)
 }
 
 // Open opens (and migrates) the SQLite database at path. Use ":memory:" for tests.
@@ -69,7 +71,7 @@ func Open(path string) (*Core, error) {
 			return nil, fmt.Errorf("migrate %s.%s: %w", m.table, m.column, err)
 		}
 	}
-	return &Core{db: db}, nil
+	return &Core{db: db, path: path}, nil
 }
 
 // addColumn runs ddl unless table already has column.
@@ -1304,4 +1306,51 @@ func (c *Core) RemovePlayer(name string) error {
 		return err
 	}
 	return tx.Commit()
+}
+
+// Backup writes a consistent copy of the whole database to dst (one file,
+// with everything still in the WAL folded in), safe while the server is
+// running: SQLite's VACUUM INTO reads under a single read transaction. The
+// copy is written next to dst first and checked with integrity_check, so a
+// failed backup never replaces a good one. It returns how many matches the
+// copy holds, as a sanity figure for the log.
+func (c *Core) Backup(dst string) (int, error) {
+	if c.path == "" || c.path == ":memory:" {
+		return 0, errors.New("backup: an in-memory database has nothing to back up")
+	}
+	tmp := dst + ".tmp"
+	_ = os.Remove(tmp)
+	if _, err := c.db.Exec(`VACUUM INTO ?`, tmp); err != nil {
+		return 0, fmt.Errorf("backup: %w", err)
+	}
+	n, err := checkBackup(tmp)
+	if err != nil {
+		_ = os.Remove(tmp)
+		return 0, err
+	}
+	if err := os.Rename(tmp, dst); err != nil {
+		_ = os.Remove(tmp)
+		return 0, fmt.Errorf("backup: %w", err)
+	}
+	return n, nil
+}
+
+func checkBackup(path string) (int, error) {
+	db, err := sql.Open("sqlite", "file:"+path+"?mode=ro")
+	if err != nil {
+		return 0, err
+	}
+	defer db.Close()
+	var res string
+	if err := db.QueryRow(`PRAGMA integrity_check`).Scan(&res); err != nil {
+		return 0, fmt.Errorf("backup check: %w", err)
+	}
+	if res != "ok" {
+		return 0, fmt.Errorf("backup check: integrity_check says %q", res)
+	}
+	var n int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM matches WHERE deleted = 0`).Scan(&n); err != nil {
+		return 0, fmt.Errorf("backup check: %w", err)
+	}
+	return n, nil
 }

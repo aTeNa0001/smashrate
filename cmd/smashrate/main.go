@@ -54,6 +54,7 @@ Commands:
   rename <old> <new>          fix a misread player name
   merge <duplicate> <keep>    merge a duplicate player into another and recompute
   recompute                   rebuild every rating from the match history
+  backup <file.db>            write a consistent copy of the database (safe while serve runs)
   reset-matches --yes         delete all matches and ratings, keep players and learned templates (after a trial run)
   vision devices              list capture devices seen by ffmpeg
   vision snapshot [-out f]    grab one frame from the capture board to a PNG
@@ -141,6 +142,16 @@ func main() {
 		err = c.Recompute()
 		if err == nil {
 			fmt.Println("recomputed")
+		}
+	case "backup":
+		// safe while serve is running; deploy/backup.ps1 runs it daily
+		if len(args) != 1 {
+			err = errors.New("usage: backup <file.db>")
+		} else {
+			var n int
+			if n, err = c.Backup(args[0]); err == nil {
+				fmt.Printf("backup written to %s (%d matches, integrity ok)\n", args[0], n)
+			}
 		}
 	case "reset-matches":
 		if len(args) != 1 || args[0] != "--yes" {
