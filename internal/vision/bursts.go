@@ -18,12 +18,61 @@ import (
 // `smashrate vision replay` and every screen verified against what was
 // recorded without anyone having to stop on the screen or report a miss.
 
+// They are kept long (30 days, within 15 GB, and never fewer than the
+// newest 40), because they are what a miss is investigated from days later.
+// After each appearance, tailFor more of the screen is saved under its
+// tail/ directory whatever it shows: the detail and ready pages, and pages
+// that only some players have flipped, are what a later fix needs, and the
+// detector does not recognise those.
 const (
-	burstKeepDirs   = 40  // newest appearances kept
-	burstDenseUntil = 60  // every frame is saved up to here ...
-	burstEvery      = 5   // ... then every n-th
-	burstMaxFrames  = 150 // and no more than this many
+	burstKeepDirs   = 40                  // newest appearances always kept
+	burstKeepAge    = 30 * 24 * time.Hour // older ones go
+	burstKeepBytes  = 15 << 30            // and the oldest go past this total
+	burstDenseUntil = 60                  // every frame is saved up to here ...
+	burstEvery      = 5                   // ... then every n-th
+	burstMaxFrames  = 150                 // and no more than this many
+	tailFor         = 20 * time.Second    // after the appearance ...
+	tailEvery       = 500 * time.Millisecond
 )
+
+// tail is the stretch of screen saved after an appearance.
+type tail struct {
+	dir   string
+	until time.Time
+	last  time.Time
+	n     int
+}
+
+// startTail begins saving the screen after appearance b.
+func (w *Watcher) startTail(b *burst, now time.Time) {
+	dir := w.burstDir(b)
+	if dir == "" {
+		return
+	}
+	w.tail = &tail{dir: filepath.Join(dir, "tail"), until: now.Add(tailFor)}
+}
+
+// saveTail stores the frame if a tail is being saved and it is time for one.
+func (w *Watcher) saveTail(img image.Image, now time.Time) {
+	t := w.tail
+	if t == nil {
+		return
+	}
+	if now.After(t.until) {
+		w.tail = nil
+		return
+	}
+	if !t.last.IsZero() && now.Sub(t.last) < tailEvery {
+		return
+	}
+	t.last = now
+	if err := os.MkdirAll(t.dir, 0o755); err != nil {
+		w.tail = nil
+		return
+	}
+	t.n++
+	_ = writeJPEG(filepath.Join(t.dir, fmt.Sprintf("%03d-%s.jpg", t.n, time.Now().Format("150405.000"))), asRGBA(img), 80)
+}
 
 // burstDir is where this appearance's frames go; "" when bursts are not kept.
 func (w *Watcher) burstDir(b *burst) string {
@@ -83,16 +132,42 @@ func (w *Watcher) burstLog(b *burst, line string) {
 	f.Close()
 }
 
-// pruneBursts keeps only the newest burstKeepDirs appearances.
+// pruneBursts removes appearances older than burstKeepAge, then the oldest
+// while all of them together exceed burstKeepBytes, but never one of the
+// newest burstKeepDirs. Directory names are their start times, so name
+// order is age order.
 func (w *Watcher) pruneBursts() {
-	dirs, err := filepath.Glob(filepath.Join(w.dataDir, "bursts", "*"))
+	pruneBurstDirs(filepath.Join(w.dataDir, "bursts"), time.Now(), burstKeepDirs, burstKeepAge, burstKeepBytes)
+}
+
+func pruneBurstDirs(root string, now time.Time, keep int, age time.Duration, maxBytes int64) {
+	dirs, err := filepath.Glob(filepath.Join(root, "*"))
 	if err != nil {
 		return
 	}
 	sort.Strings(dirs)
-	for len(dirs) > burstKeepDirs {
-		_ = os.RemoveAll(dirs[0])
-		dirs = dirs[1:]
+	sizes := make([]int64, len(dirs))
+	var total int64
+	for i, d := range dirs {
+		_ = filepath.Walk(d, func(_ string, fi os.FileInfo, err error) error {
+			if err == nil && !fi.IsDir() {
+				sizes[i] += fi.Size()
+			}
+			return nil
+		})
+		total += sizes[i]
+	}
+	for i, d := range dirs {
+		if len(dirs)-i <= keep {
+			return
+		}
+		started, err := time.ParseInLocation("20060102-150405.000", filepath.Base(d), time.Local)
+		old := err == nil && now.Sub(started) > age
+		if !old && total <= maxBytes {
+			return
+		}
+		_ = os.RemoveAll(d)
+		total -= sizes[i]
 	}
 }
 
@@ -162,12 +237,12 @@ func Replay(det *Detector, dir string) (*ReplayResult, error) {
 // The ring buffer keeps one frame a second of whatever the board shows,
 // the newest ringKeep of them, under data/ring. A results screen that the
 // detector does not recognise at all (a layout never seen at this
-// resolution) leaves no burst, but it is in here for the next two and a
-// half minutes, so it can be fetched and the layout taught from it
+// resolution) leaves no burst, but it is in here for the next three hours
+// (about 3 GB), so it can be fetched and the layout taught from it
 // without anyone having to bring the screen up again.
 const (
 	ringEvery = time.Second
-	ringKeep  = 900 // 15 minutes
+	ringKeep  = 3 * 60 * 60 // 3 hours
 )
 
 func (w *Watcher) ring(img image.Image, now time.Time) {

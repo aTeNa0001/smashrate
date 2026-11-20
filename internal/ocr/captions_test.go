@@ -1,6 +1,10 @@
 package ocr
 
-import "testing"
+import (
+	"image"
+	"image/color"
+	"testing"
+)
 
 // The captions on the results screen of a Japanese console, as seen live
 // (2026-11-17/18): some use the Japanese romanisation (MURABITO, PURIN,
@@ -88,5 +92,33 @@ func TestMatchNamePrefixTakesAGarbledTail(t *testing.T) {
 	// two known names share the start: ambiguous, nothing is guessed
 	if got := MatchNamePrefix("あかなワ", append(known, "あかなし")); got != "" {
 		t.Errorf("ambiguous prefix matched %q", got)
+	}
+}
+
+// The white-text variant keeps a margin of at least half the text's height
+// on every side: Windows OCR drops text that touches the image's edge.
+func TestWhiteTextVariantHasAWideMargin(t *testing.T) {
+	img := image.NewRGBA(image.Rect(0, 0, 120, 30))
+	for y := 8; y < 22; y++ {
+		for x := 10; x < 110; x++ {
+			img.Set(x, y, color.RGBA{240, 240, 240, 255})
+		}
+	}
+	vs := Variants(img)
+	wt, ok := vs[len(vs)-1].(*image.Gray)
+	if !ok {
+		t.Fatalf("last variant is %T, want the white-text one", vs[len(vs)-1])
+	}
+	minX, minY, maxX, maxY := wt.Rect.Dx(), wt.Rect.Dy(), -1, -1
+	for y := 0; y < wt.Rect.Dy(); y++ {
+		for x := 0; x < wt.Rect.Dx(); x++ {
+			if wt.GrayAt(x, y).Y == 0 {
+				minX, minY, maxX, maxY = min(minX, x), min(minY, y), max(maxX, x), max(maxY, y)
+			}
+		}
+	}
+	h := maxY - minY + 1
+	if minY < h/2 || wt.Rect.Dy()-1-maxY < h/2 || minX < h/2 || wt.Rect.Dx()-1-maxX < h/2 {
+		t.Fatalf("ink %d..%d x %d..%d in %v: margin under half the height %d", minX, maxX, minY, maxY, wt.Rect, h)
 	}
 }

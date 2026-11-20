@@ -37,6 +37,7 @@ type Watcher struct {
 	dataDir  string
 	lastRing time.Time // when the ring buffer last took a frame (see bursts.go)
 	ringN    int
+	tail     *tail // the screen saved after an appearance (see bursts.go)
 	notify   func(string)
 	ocr      ocr.Engine // nil = disabled
 
@@ -502,6 +503,7 @@ func (w *Watcher) Process(img image.Image) {
 	w.stats.LastFrameAt = now
 	w.mu.Unlock()
 	w.ring(img, now)
+	w.saveTail(img, now)
 	if w.lastChange.IsZero() || Hamming(h, w.lastHash) > changedBits {
 		w.lastHash, w.lastChange = h, now
 	}
@@ -567,6 +569,9 @@ func (w *Watcher) Flush() {
 	if !b.recorded {
 		w.record(b)
 	}
+	// keep what the screen shows next (detail and ready pages, half-flipped
+	// panels), measured from now: recording may have taken a while
+	w.startTail(b, w.now())
 }
 
 // record stores the burst's most frequent reading (the latest on a tie),

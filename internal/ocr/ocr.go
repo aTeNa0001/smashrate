@@ -108,14 +108,33 @@ func prepare(img image.Image, scale int) image.Image {
 // logo behind a caption and the panel's pattern behind a tag pass the
 // brightness threshold of the second variant and garble the reading
 // (SORA read as "◎RA").
+//
+// The white text gets a wide white margin, half the text's height: Windows
+// OCR drops text that touches the image's edge. Measured on the live
+// captions of 2026-11-21 (STEVE, HERO, LINK, MARIO, MINMIN) a 16px margin
+// read none of them and a margin of half the height read STEVE, HERO and
+// MARIO.
 func Variants(crop image.Image) []image.Image {
 	up := Upscale(crop, 4)
 	out := []image.Image{up}
 	if iso, ok := IsolateBright(up, 180, 12); ok {
 		out = append(out, iso)
 	}
-	if wt, ok := isolate(WhiteText(up), 16); ok {
-		out = append(out, wt)
+	if wt, ok := isolate(WhiteText(up), 0); ok {
+		out = append(out, padWhite(wt, max(16, wt.Rect.Dy()/2)))
+	}
+	return out
+}
+
+// padWhite surrounds g with a white border m pixels wide.
+func padWhite(g *image.Gray, m int) *image.Gray {
+	w, h := g.Rect.Dx(), g.Rect.Dy()
+	out := image.NewGray(image.Rect(0, 0, w+2*m, h+2*m))
+	for i := range out.Pix {
+		out.Pix[i] = 255
+	}
+	for y := 0; y < h; y++ {
+		copy(out.Pix[out.PixOffset(m, y+m):out.PixOffset(m+w, y+m)], g.Pix[g.PixOffset(g.Rect.Min.X, g.Rect.Min.Y+y):g.PixOffset(g.Rect.Min.X+w, g.Rect.Min.Y+y)])
 	}
 	return out
 }
