@@ -86,3 +86,23 @@ func TestFramesAfterTheVictoryScreenAreSaved(t *testing.T) {
 		t.Fatal("capture directory missing")
 	}
 }
+
+// A victory screen left up for longer than one capture holds (75 s live)
+// is one capture, not a new one every victoryMaxFrames.
+func TestALongVictoryScreenIsOneCapture(t *testing.T) {
+	_, w, _, _ := setupBurst(t, 50*time.Millisecond)
+	v, err := OpenFiles(filepath.Join("testdata", "victory", "victory-7p-purin.jpg")).Next()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < victoryMaxFrames+300; i++ {
+		w.Process(v)
+	}
+	dirs, _ := filepath.Glob(filepath.Join(w.dataDir, "victory", "*"))
+	if len(dirs) != 1 {
+		t.Fatalf("captures: %d, want 1", len(dirs))
+	}
+	if w.vcap == nil || w.vcap.n != victoryMaxFrames {
+		t.Fatalf("the capture should stay open and full: %+v", w.vcap)
+	}
+}

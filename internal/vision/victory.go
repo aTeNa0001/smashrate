@@ -100,8 +100,14 @@ func (w *Watcher) victory(img image.Image, now time.Time) (started string) {
 	if c == nil {
 		return started
 	}
-	if now.After(c.until) || c.n >= victoryMaxFrames {
+	if now.After(c.until) {
 		w.vcap = nil
+		return started
+	}
+	if c.n >= victoryMaxFrames {
+		// full: save nothing more, but keep the capture until the screen
+		// goes, or a victory screen left up for a minute (seen live) starts
+		// a new capture every 600 frames
 		return started
 	}
 	w.vOnce.Do(func() {
