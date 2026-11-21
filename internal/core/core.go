@@ -787,6 +787,28 @@ func (c *Core) UpdateEntryCharacter(matchID int64, player string, character stri
 	return c.Recompute()
 }
 
+// UpdateEntryCharacterByPort sets the character of the entry on one port
+// of a match: the way to fix one of several CPU entries, which share the
+// CPU pseudo-player's name.
+func (c *Core) UpdateEntryCharacterByPort(matchID int64, port int, character string) error {
+	key := ""
+	if strings.TrimSpace(character) != "" {
+		ch, ok := characters.Resolve(character)
+		if !ok {
+			return fmt.Errorf("unknown character %q", character)
+		}
+		key = ch.Key
+	}
+	res, err := c.db.Exec(`UPDATE entries SET character = ? WHERE match_id = ? AND port = ?`, key, matchID, port)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		return fmt.Errorf("match %d has %d entries on port %d", matchID, n, port)
+	}
+	return c.Recompute()
+}
+
 // MatchByID loads one match with entries.
 func (c *Core) MatchByID(id int64) (*Match, error) {
 	ms, err := c.loadMatches(`WHERE m.id = ? AND m.deleted = 0`, id)

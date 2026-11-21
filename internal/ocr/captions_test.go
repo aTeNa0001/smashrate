@@ -4,6 +4,8 @@ import (
 	"image"
 	"image/color"
 	"testing"
+
+	"github.com/aTeNa0001/smashrate/internal/characters"
 )
 
 // The captions on the results screen of a Japanese console, as seen live
@@ -120,5 +122,38 @@ func TestWhiteTextVariantHasAWideMargin(t *testing.T) {
 	h := maxY - minY + 1
 	if minY < h/2 || wt.Rect.Dy()-1-maxY < h/2 || minX < h/2 || wt.Rect.Dx()-1-maxX < h/2 {
 		t.Fatalf("ink %d..%d x %d..%d in %v: margin under half the height %d", minX, maxX, minY, maxY, wt.Rect, h)
+	}
+}
+
+// A garbled fragment of one to three letters names no fighter unless it is
+// a fighter's full name: live, an IKE caption misread short was resolved
+// by prefix to Olimar ("alph") and learned.
+func TestShortCaptionReadingsNeedAnExactName(t *testing.T) {
+	letters := "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+	for _, a := range letters {
+		for _, b := range append([]rune{0}, []rune(letters)...) {
+			for _, c := range append([]rune{0}, []rune(letters)...) {
+				s := string(a)
+				if b != 0 {
+					s += string(b)
+				}
+				if c != 0 {
+					if b == 0 {
+						continue
+					}
+					s += string(c)
+				}
+				if key, ok := MatchCharacter(s); ok {
+					if ch, exact := characters.ResolveExact(s); !exact || ch.Key != key {
+						t.Errorf("%q named %s without being its name", s, key)
+					}
+				}
+			}
+		}
+	}
+	for s, want := range map[string]string{"IKE": "ike", "RYU": "ryu", "ROB": "rob", "IKE0": "ike"} {
+		if got, ok := MatchCharacter(s); !ok || got != want {
+			t.Errorf("%q: got %q (%v), want %s", s, got, ok, want)
+		}
 	}
 }

@@ -50,7 +50,7 @@ Commands:
   balance <teams> <names...> [uneven]
                               propose balanced teams (2-4 teams, up to 8 players; "uneven" allows unequal sizes)
   delete <match-id>           delete a match and recompute
-  fix <match-id> <name> <char>  correct a character
+  fix <match-id> <name|P<port>> <char>  correct a character (P4: the entry on port 4)
   rename <old> <new>          fix a misread player name
   merge <duplicate> <keep>    merge a duplicate player into another and recompute
   recompute                   rebuild every rating from the match history
@@ -441,11 +441,17 @@ func deleteCmd(c *core.Core, args []string) error {
 
 func fixCmd(c *core.Core, args []string) error {
 	if len(args) < 3 {
-		return errors.New("usage: fix <match-id> <name> <character>")
+		return errors.New("usage: fix <match-id> <name|P<port>> <character>")
 	}
 	id, err := strconv.ParseInt(args[0], 10, 64)
 	if err != nil {
 		return err
+	}
+	// P4 names the entry on port 4: several CPUs share the name "CPU"
+	if len(args[1]) >= 2 && (args[1][0] == 'P' || args[1][0] == 'p') {
+		if port, err := strconv.Atoi(args[1][1:]); err == nil {
+			return c.UpdateEntryCharacterByPort(id, port, strings.Join(args[2:], " "))
+		}
 	}
 	return c.UpdateEntryCharacter(id, args[1], strings.Join(args[2:], " "))
 }

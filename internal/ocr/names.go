@@ -99,12 +99,21 @@ func MatchCharacter(text string) (string, bool) {
 	if joined == "" {
 		return "", false
 	}
-	if ch, ok := characters.Resolve(joined); ok {
+	// characters.Resolve also takes a unique prefix (typing "mar" for
+	// Marth); a garbled OCR fragment must not: "E" was Steve, "N" Ness, and
+	// live on 2026-11-21 an IKE caption misread short became Olimar (whose
+	// alias is "alph") and was learned. Under four characters only an exact
+	// name counts.
+	resolve := characters.Resolve
+	if len([]rune(joined)) < 4 {
+		resolve = characters.ResolveExact
+	}
+	if ch, ok := resolve(joined); ok {
 		return ch.Key, true
 	}
 	// captions are all letters: digits are misread letters (F0X, 5ORA)
 	joined = digitsAsLetters.Replace(joined)
-	if ch, ok := characters.Resolve(joined); ok {
+	if ch, ok := resolve(joined); ok {
 		return ch.Key, true
 	}
 	// Fighter captions come from a closed list (English names plus the

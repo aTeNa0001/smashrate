@@ -159,6 +159,17 @@ func Resolve(text string) (Character, bool) {
 	return Character{}, false
 }
 
+// ResolveExact is Resolve without the prefix match: only a full name or
+// alias counts.
+func ResolveExact(text string) (Character, bool) {
+	n := norm(text)
+	if n == "" {
+		return Character{}, false
+	}
+	c, ok := byAlias[n]
+	return c, ok
+}
+
 // Keys returns all character keys sorted.
 func Keys() []string {
 	out := make([]string, 0, len(All))

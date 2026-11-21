@@ -112,3 +112,31 @@ func TestRemovePlayerOnlyWithoutMatches(t *testing.T) {
 		t.Fatal("a player with matches must not be removed")
 	}
 }
+
+// One of several CPU entries is fixed by its port: they share a name.
+func TestFixCharacterByPort(t *testing.T) {
+	c, _ := Open(":memory:")
+	defer c.Close()
+	m, err := c.RecordMatch(MatchInput{Entries: []EntryInput{
+		{Player: "Taro", Team: 1, Rank: 1, Port: 1, Character: "lucina"},
+		{CPU: true, Team: 2, Rank: 2, Port: 2, Character: "olimar"},
+		{CPU: true, Team: 3, Rank: 3, Port: 3, Character: "mario"},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.UpdateEntryCharacterByPort(m.ID, 2, "ike"); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := c.MatchByID(m.ID)
+	chars := map[int]string{}
+	for _, e := range got.Entries {
+		chars[e.Port] = e.Character
+	}
+	if chars[1] != "lucina" || chars[2] != "ike" || chars[3] != "mario" {
+		t.Fatalf("characters by port: %v", chars)
+	}
+	if err := c.UpdateEntryCharacterByPort(m.ID, 7, "ike"); err == nil {
+		t.Fatal("a port with no entry must be an error")
+	}
+}
