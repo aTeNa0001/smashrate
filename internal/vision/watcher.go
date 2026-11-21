@@ -745,10 +745,22 @@ func (w *Watcher) handle(img image.Image, samples []image.Image, r *Reading) {
 		// tag never seen before, manual labelling as the last resort.
 		name, placeholder := s.Name, s.Placeholder
 		frames := sampleFrames(img, samples)
-		tagCrops := tagCropsOf(frames, layout, i, s.Winner)
+		var tagCrops []image.Image
+		var perFrame []uint64
+		if r.Cards {
+			// the card page: the tag sits where the reading says
+			for _, f := range frames {
+				tr := Rect(f.Bounds(), s.NameRegion)
+				tagCrops = append(tagCrops, Crop(f, tr))
+				perFrame = append(perFrame, TagHash(f, tr))
+			}
+		} else {
+			tagCrops = tagCropsOf(frames, layout, i, s.Winner)
+			perFrame = tagHashes(frames, layout, i, s.Winner)
+		}
 		// the tag as it is on every sampled frame at once (sparkles drop
 		// out), then as it looks on each frame on its own
-		hashes := append([]uint64{TagHashFrames(tagCrops)}, tagHashes(frames, layout, i, s.Winner)...)
+		hashes := append([]uint64{TagHashFrames(tagCrops)}, perFrame...)
 		if name == "" && !placeholder {
 			for _, h := range hashes {
 				if lbl, _, ok := w.det.classify(KindName, h, w.cfg.NameThreshold); ok {

@@ -61,6 +61,9 @@ type Reading struct {
 	Team    bool   // team-battle results screen: players sharing a rank are one team
 	Layout  config.Layout
 	Slots   []SlotReading
+	// Cards: read from the 1-on-1 card page (cards.go); the slots'
+	// NameRegion and CharRegion are where to read, not the layout's
+	Cards bool
 }
 
 // Key is a stable string used to compare consecutive readings.
@@ -291,7 +294,7 @@ func (d *Detector) Detect(img image.Image) (*Reading, bool) {
 		}
 		return r, true
 	}
-	return nil, false
+	return d.detectCards(img)
 }
 
 // NormalizeLabel turns a human label into the stored form for a kind.

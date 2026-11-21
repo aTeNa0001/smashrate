@@ -96,6 +96,9 @@ func TestALongVictoryScreenIsOneCapture(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// half size, as a victory capture stores it: cheaper (900 frames under
+	// -race), and the screen must be recognised at that size too
+	v = halfSize(v)
 	for i := 0; i < victoryMaxFrames+300; i++ {
 		w.Process(v)
 	}
