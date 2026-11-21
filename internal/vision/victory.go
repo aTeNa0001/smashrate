@@ -32,6 +32,14 @@ import (
 var (
 	victoryOne = config.Region{X: 0.17, Y: 0.0, W: 0.18, H: 0.30}
 	victoryTwo = config.Region{X: 0.03, Y: 0.60, W: 0.07, H: 0.16}
+	// The first card is larger with fewer players, its "2" further right
+	// (2 players, live at the office: x 0.10-0.18); the regions are tried
+	// in turn.
+	victoryTwos = []config.Region{
+		victoryTwo,                           // 7 players
+		{X: 0.06, Y: 0.60, W: 0.10, H: 0.17}, // in between
+		{X: 0.09, Y: 0.60, W: 0.12, H: 0.18}, // 2 players
+	}
 )
 
 // victoryCardTwo is the glyph signature of the first card's "2".
@@ -54,8 +62,14 @@ func (d *Detector) IsVictory(img image.Image) bool {
 	if one.Rank != 1 {
 		return false
 	}
-	d.readRank(img, victoryTwo, &two)
-	return two.RankHash != 0 && Hamming(two.RankHash, victoryCardTwo) <= 8
+	for _, r := range victoryTwos {
+		two = SlotReading{}
+		d.readRank(img, r, &two)
+		if two.RankHash != 0 && Hamming(two.RankHash, victoryCardTwo) <= 8 {
+			return true
+		}
+	}
+	return false
 }
 
 type victoryCapture struct {

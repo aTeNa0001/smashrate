@@ -20,7 +20,7 @@ func TestVictoryScreenIsRecognised(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, f := range []string{"victory-7p-dk.jpg", "victory-7p-purin.jpg"} {
+	for _, f := range []string{"victory-7p-dk.jpg", "victory-7p-purin.jpg", "victory-2p-zss.jpg"} {
 		img, err := OpenFiles(filepath.Join("testdata", "victory", f)).Next()
 		if err != nil {
 			t.Fatal(err)
@@ -33,7 +33,8 @@ func TestVictoryScreenIsRecognised(t *testing.T) {
 		}
 	}
 	others, _ := filepath.Glob(filepath.Join("testdata", "corpus", "*.jpg"))
-	others = append(others, filepath.Join("testdata", "victory", "not-mixed-pages.jpg"))
+	nots, _ := filepath.Glob(filepath.Join("testdata", "victory", "not-*.jpg"))
+	others = append(others, nots...)
 	for _, f := range others {
 		img, err := OpenFiles(f).Next()
 		if err != nil {
