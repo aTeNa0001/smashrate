@@ -72,10 +72,11 @@ type victoryJob struct {
 // victory looks for the victory screen and saves frames while a capture is
 // running. Writing happens on another goroutine: encoding 30 frames a
 // second here would hold up detection, so a frame the writer cannot take
-// at once is dropped instead.
-func (w *Watcher) victory(img image.Image, now time.Time) {
+// at once is dropped instead. It returns the directory of a capture it
+// started on this frame ("" otherwise).
+func (w *Watcher) victory(img image.Image, now time.Time) (started string) {
 	if w.dataDir == "" {
-		return
+		return ""
 	}
 	w.vFrames++
 	check := w.vFrames%victoryCheckEvery == 0 && w.burst == nil
@@ -83,21 +84,25 @@ func (w *Watcher) victory(img image.Image, now time.Time) {
 		if w.vcap == nil {
 			dir := filepath.Join(w.dataDir, "victory", time.Now().Format("20060102-150405.000"))
 			if err := os.MkdirAll(dir, 0o755); err != nil {
-				return
+				return ""
 			}
 			pruneBurstDirs(filepath.Join(w.dataDir, "victory"), time.Now(), victoryKeepDirs, victoryKeepAge, victoryKeepBytes)
 			w.vcap = &victoryCapture{dir: dir}
 			log.Printf("vision: victory screen; saving every frame to %s", dir)
+			w.mu.Lock()
+			w.kitVictoryAt, w.kitVictoryDir = now, dir
+			w.mu.Unlock()
+			started = dir
 		}
 		w.vcap.until = now.Add(victoryAfter)
 	}
 	c := w.vcap
 	if c == nil {
-		return
+		return started
 	}
 	if now.After(c.until) || c.n >= victoryMaxFrames {
 		w.vcap = nil
-		return
+		return started
 	}
 	w.vOnce.Do(func() {
 		w.vq = make(chan victoryJob, victoryQueue)
@@ -114,6 +119,7 @@ func (w *Watcher) victory(img image.Image, now time.Time) {
 	default: // the writer is behind: skip this frame rather than wait
 		w.vDropped++
 	}
+	return started
 }
 
 // halfSize scales img to half its width and height (nearest pixel).

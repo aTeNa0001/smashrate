@@ -118,8 +118,10 @@ func (w *Watcher) saveBurstFrame(b *burst, n int, img image.Image, r *Reading) {
 }
 
 // burstLog appends a line to the appearance's log.
-func (w *Watcher) burstLog(b *burst, line string) {
-	dir := w.burstDir(b)
+func (w *Watcher) burstLog(b *burst, line string) { burstLogDir(w.burstDir(b), line) }
+
+// burstLogDir appends a line to the log in an appearance's directory.
+func burstLogDir(dir, line string) {
 	if dir == "" {
 		return
 	}

@@ -38,7 +38,7 @@ func setupBurst(t *testing.T, step time.Duration) (*core.Core, *Watcher, *image.
 		t.Fatal(err)
 	}
 	clock := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
-	w.now = func() time.Time { clock = clock.Add(step); return clock }
+	w.now = steppingClock(clock, step)
 	return c, w, f1, &msgs
 }
 
@@ -428,7 +428,7 @@ func TestDetailAndReadyPagesMergeIntoOneMatch(t *testing.T) {
 		t.Fatal(err)
 	}
 	clock := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
-	w.now = func() time.Time { clock = clock.Add(100 * time.Millisecond); return clock }
+	w.now = steppingClock(clock, 100*time.Millisecond)
 	w.Process(detail)
 	w.Process(detail)
 	if ms, _ := newestFirst(c); len(ms) != 0 {
@@ -455,5 +455,19 @@ func TestDetailAndReadyPagesMergeIntoOneMatch(t *testing.T) {
 	}
 	if ms, _ := newestFirst(c); len(ms) != 1 {
 		t.Fatalf("the appearance must be recorded once, got %d", len(ms))
+	}
+}
+
+// steppingClock is a fake clock that advances step on every reading. It is
+// safe to read from the capture loop and the record worker at once, as
+// time.Now is.
+func steppingClock(start time.Time, step time.Duration) func() time.Time {
+	var mu sync.Mutex
+	clock := start
+	return func() time.Time {
+		mu.Lock()
+		defer mu.Unlock()
+		clock = clock.Add(step)
+		return clock
 	}
 }

@@ -38,6 +38,20 @@ type Watcher struct {
 	lastRing time.Time // when the ring buffer last took a frame (see bursts.go)
 	ringN    int
 	tail     *tail // the screen saved after an appearance (see bursts.go)
+	// the record worker (see record): async is set by Run and RunLoop
+	async       bool
+	workerOnce  sync.Once
+	jobs        chan *recordJob
+	pendingJobs sync.WaitGroup
+	// the shadow pipeline (see shadow.go): victoryAt/Dir on the capture
+	// loop, kitStart on the record worker, the rest under mu
+	victoryAt      time.Time
+	victoryDir     string
+	kitStart       time.Time
+	lastRecordedAt time.Time
+	lastRecordedID int64
+	kitVictoryAt   time.Time
+	kitVictoryDir  string
 	// victory screen capture (see victory.go)
 	vFrames  int
 	vcap     *victoryCapture
@@ -350,8 +364,10 @@ func (w *Watcher) note(msg string) {
 // idles; see RunLoop for the capture-board loop used by `serve`.
 func (w *Watcher) Run(ctx context.Context, src FrameSource) error {
 	w.warnUntaught()
+	w.async = true
 	err := w.consume(ctx, src, false)
 	w.Flush()
+	w.Drain()
 	return err
 }
 
@@ -393,6 +409,8 @@ func (w *Watcher) consume(ctx context.Context, src FrameSource, idling bool) err
 // IdlePollSeconds until something changes.
 func (w *Watcher) RunLoop(ctx context.Context, open func() (FrameSource, error)) {
 	w.warnUntaught()
+	w.async = true
+	defer w.Drain()
 	retry := func() bool {
 		select {
 		case <-ctx.Done():
@@ -510,7 +528,7 @@ func (w *Watcher) Process(img image.Image) {
 	w.mu.Unlock()
 	w.ring(img, now)
 	w.saveTail(img, now)
-	w.victory(img, now)
+	w.watchForMiss(now, w.victory(img, now))
 	if w.lastChange.IsZero() || Hamming(h, w.lastHash) > changedBits {
 		w.lastHash, w.lastChange = h, now
 	}
@@ -584,11 +602,19 @@ func (w *Watcher) Flush() {
 // record stores the burst's most frequent reading (the latest on a tie),
 // provided it was seen at least StableFrames times and the same screen was
 // not recorded a moment ago.
+//
+// The vote is taken here, on the capture loop; the slow part (OCR of new
+// tags and captions, the database, the evidence image) runs on the record
+// worker when the watcher runs asynchronously (Run, RunLoop). It used to
+// run here and hold up the capture loop for as long as OCR took (11 s
+// live on 2026-11-21 04:29), so the screens right after a results screen
+// were never looked at.
 func (w *Watcher) record(b *burst) {
 	merged, best := mergeBurst(b)
+	dir := w.burstDir(b)
 	if best == nil {
 		if len(b.order) > 0 {
-			w.burstLog(b, "vote: only the ready page was seen; no names to record")
+			burstLogDir(dir, "vote: only the ready page was seen; no names to record")
 		}
 		return
 	}
@@ -596,20 +622,54 @@ func (w *Watcher) record(b *burst) {
 	if need <= 0 {
 		need = 1
 	}
-	defer func() {
-		w.burstLog(b, fmt.Sprintf("vote: %d frames, %d readings, best seen %d times", b.frames, len(b.readings), best.count))
-	}()
+	vote := fmt.Sprintf("vote: %d frames, %d readings, best seen %d times", b.frames, len(b.readings), best.count)
 	if best.count < need {
 		ms := int(b.last.Sub(b.start)/time.Millisecond) + int(1000/w.frameRate())
 		w.note(fmt.Sprintf("リザルト画面が %.1f 秒（%d フレーム）だけ見えましたが、同じ読み取りが %d 回未満だったので記録しませんでした。smashrate.toml の stable_frames を 1 にすると 1 フレームでも記録します。", float64(ms)/1000, b.frames, need))
+		burstLogDir(dir, vote)
 		return
 	}
-	w.handle(best.img, best.samples, merged)
+	job := &recordJob{dir: dir, img: best.img, samples: append([]image.Image(nil), best.samples...), merged: merged, vote: vote, start: b.start}
+	if !w.async {
+		w.runRecord(job)
+		return
+	}
+	w.workerOnce.Do(func() {
+		w.jobs = make(chan *recordJob, 8)
+		go func() {
+			for j := range w.jobs {
+				w.runRecord(j)
+				w.pendingJobs.Done()
+			}
+		}()
+	})
+	w.pendingJobs.Add(1)
+	w.jobs <- job
+}
+
+// recordJob is one vote handed to the record worker. Everything in it is
+// owned by the job: the frames are never written again, merged is a copy.
+type recordJob struct {
+	dir     string
+	img     image.Image
+	samples []image.Image
+	merged  *Reading
+	vote    string
+	start   time.Time // when the results screen appeared
+}
+
+func (w *Watcher) runRecord(j *recordJob) {
+	w.kitStart = j.start
+	w.handle(j.img, j.samples, j.merged)
 	w.mu.Lock()
 	last := w.stats.LastMessage
 	w.mu.Unlock()
-	w.burstLog(b, "result: "+last)
+	burstLogDir(j.dir, "result: "+last)
+	burstLogDir(j.dir, j.vote)
 }
+
+// Drain waits until every vote handed to the record worker is recorded.
+func (w *Watcher) Drain() { w.pendingJobs.Wait() }
 
 // repeat reports whether the same result (players and placements) was
 // recorded within CooldownSeconds, and otherwise remembers it. It is
@@ -792,6 +852,7 @@ func (w *Watcher) handle(img image.Image, samples []image.Image, r *Reading) {
 			msg = append(msg, "自動記録に失敗: "+err.Error())
 		} else {
 			w.keepEvidence(m.ID, img)
+			w.matchRecorded(m, r, w.kitStart)
 			if m.Rated {
 				msg = append(msg, "自動記録しました "+describe(*m))
 			} else {
