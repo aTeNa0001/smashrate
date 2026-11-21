@@ -60,3 +60,36 @@ func TestMergeBurstPrefersTheResultsPage(t *testing.T) {
 		t.Fatalf("ranks lost: %+v", merged.Slots)
 	}
 }
+
+// A name read on one frame of many, the others knowing no name, is kept but
+// marked weak, to be confirmed by OCR (live 15:11: 1 of 12 frames named 1P
+// after another player); two frames, or a screen seen only briefly, decide
+// on their own.
+func TestMergeBurstMarksALoneNameWeak(t *testing.T) {
+	now := time.Now()
+	reading := func(name string) *Reading {
+		return &Reading{Players: 2, Page: PageResults, Slots: []SlotReading{{Port: 1, Rank: 2, Name: name}, {Port: 2, Rank: 1, Name: "B"}}}
+	}
+	merge := func(lone, unknown int) SlotReading {
+		b := &burst{readings: map[string]*burstEntry{}}
+		if lone > 0 {
+			b.readings["lone"] = &burstEntry{reading: reading("Wrong"), count: lone, last: now}
+			b.order = append(b.order, "lone")
+		}
+		if unknown > 0 {
+			b.readings["unknown"] = &burstEntry{reading: reading(""), count: unknown, last: now}
+			b.order = append(b.order, "unknown")
+		}
+		m, _ := mergeBurst(b)
+		return m.Slots[0]
+	}
+	if s := merge(1, 11); s.Name != "Wrong" || !s.NameWeak {
+		t.Errorf("1 vote of 12: %q weak=%v, want it kept and weak", s.Name, s.NameWeak)
+	}
+	if s := merge(2, 10); s.Name != "Wrong" || s.NameWeak {
+		t.Errorf("2 votes of 12: %q weak=%v, want it kept and firm", s.Name, s.NameWeak)
+	}
+	if s := merge(1, 1); s.Name != "Wrong" || s.NameWeak {
+		t.Errorf("a screen seen for two frames keeps its single vote firmly: %q weak=%v", s.Name, s.NameWeak)
+	}
+}

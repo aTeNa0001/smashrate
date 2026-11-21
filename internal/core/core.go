@@ -787,6 +787,33 @@ func (c *Core) UpdateEntryCharacter(matchID int64, player string, character stri
 	return c.Recompute()
 }
 
+// ReassignEntry gives the entry on one port of a match to another (existing)
+// player, keeping everything else, and recomputes: the fix for a name tag
+// read as the wrong person.
+func (c *Core) ReassignEntry(matchID int64, port int, player string) error {
+	if _, err := c.PlayerByName(player); err != nil {
+		return fmt.Errorf("no player %q (rename or merge for a new name)", player)
+	}
+	m, err := c.MatchByID(matchID)
+	if err != nil {
+		return err
+	}
+	in := MatchInput{PlayedAt: m.PlayedAt, Source: m.Source, Note: m.Note}
+	found := 0
+	for _, e := range m.Entries {
+		ei := EntryInput{Player: e.PlayerName, Character: e.Character, Team: e.Team, Rank: e.Rank, Port: e.Port, Stocks: e.Stocks, CPU: e.CPU}
+		if e.Port == port {
+			ei.Player, ei.CPU = player, false
+			found++
+		}
+		in.Entries = append(in.Entries, ei)
+	}
+	if found != 1 {
+		return fmt.Errorf("match %d has %d entries on port %d", matchID, found, port)
+	}
+	return c.UpdateMatch(matchID, in)
+}
+
 // UpdateEntryCharacterByPort sets the character of the entry on one port
 // of a match: the way to fix one of several CPU entries, which share the
 // CPU pseudo-player's name.

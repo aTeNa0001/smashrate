@@ -51,6 +51,7 @@ Commands:
                               propose balanced teams (2-4 teams, up to 8 players; "uneven" allows unequal sizes)
   delete <match-id>           delete a match and recompute
   fix <match-id> <name|P<port>> <char>  correct a character (P4: the entry on port 4)
+  reassign <match-id> P<port> <player>  give the entry on a port to another existing player (a tag read as the wrong person)
   rename <old> <new>          fix a misread player name
   merge <duplicate> <keep>    merge a duplicate player into another and recompute
   recompute                   rebuild every rating from the match history
@@ -120,6 +121,19 @@ func main() {
 		err = deleteCmd(c, args)
 	case "fix":
 		err = fixCmd(c, args)
+	case "reassign":
+		// reassign <match-id> P<port> <player>: a tag read as the wrong person
+		if len(args) != 3 || len(args[1]) < 2 || (args[1][0] != 'P' && args[1][0] != 'p') {
+			err = errors.New("usage: reassign <match-id> P<port> <player>")
+			break
+		}
+		id, e1 := strconv.ParseInt(args[0], 10, 64)
+		port, e2 := strconv.Atoi(args[1][1:])
+		if e1 != nil || e2 != nil {
+			err = errors.New("usage: reassign <match-id> P<port> <player>")
+			break
+		}
+		err = c.ReassignEntry(id, port, args[2])
 	case "remove-player":
 		if len(args) != 1 {
 			err = errors.New("usage: remove-player <name>   (only a player with no matches, e.g. a misread name tag)")

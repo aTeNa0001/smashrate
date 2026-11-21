@@ -248,6 +248,28 @@ func (w *Watcher) readTag(crops []image.Image, hashes []uint64, need int) (name 
 	return p.Name, true, false
 }
 
+// confirmTag OCRs a tag's crops and returns the known player the reading
+// names, "" if it names nobody known (or OCR is off). It never creates a
+// player: it only checks a name the vote already gave.
+func (w *Watcher) confirmTag(crops []image.Image) string {
+	if w.ocr == nil {
+		return ""
+	}
+	players, _ := w.core.Players()
+	names := make([]string, 0, len(players))
+	for _, p := range players {
+		names = append(names, p.Name)
+	}
+	for _, crop := range crops {
+		for _, v := range ocr.Variants(crop) {
+			if m := ocr.MatchName(ocr.NormalizeName(w.recognize(v)), names); m != "" {
+				return m
+			}
+		}
+	}
+	return ""
+}
+
 // readChar OCRs the fighter-name caption and learns its hash. The isolated
 // ink variant reads the bold Latin captions best, so it is tried first.
 func (w *Watcher) readChar(crop image.Image, hash uint64) string {
@@ -737,6 +759,17 @@ func (w *Watcher) handle(img image.Image, samples []image.Image, r *Reading) {
 					}
 					break
 				}
+			}
+		}
+		if s.NameWeak && name != "" && !placeholder {
+			// one frame's vote: if OCR of the settled tag names someone
+			// else, they are who it is (and their tag is learned)
+			if alt := w.confirmTag(tagCrops); alt != "" && alt != name {
+				log.Printf("vision: P%d: tag voted %q on one frame, OCR reads %q: taking %q", s.Port, name, alt, alt)
+				for _, h := range hashes {
+					w.learn(KindName, alt, h)
+				}
+				name = alt
 			}
 		}
 		if name == "" && !placeholder {

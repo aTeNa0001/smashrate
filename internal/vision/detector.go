@@ -49,6 +49,7 @@ type SlotReading struct {
 	Inferred    bool    // the numeral was unread and Rank is the one placement left over
 	CaptionTop  float64 // where the caption's text was found (fraction of the frame height), -1 if not
 	GreyPanel   bool    // the panel is CPU grey
+	NameWeak    bool    // the name won the vote on a single frame of many: confirm by OCR
 	RankDist    int
 	RankHash    uint64
 }

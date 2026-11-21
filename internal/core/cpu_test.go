@@ -140,3 +140,32 @@ func TestFixCharacterByPort(t *testing.T) {
 		t.Fatal("a port with no entry must be an error")
 	}
 }
+
+// An entry read as the wrong person is given to the right one by port.
+func TestReassignEntry(t *testing.T) {
+	c, _ := Open(":memory:")
+	defer c.Close()
+	m, err := c.RecordMatch(MatchInput{Entries: []EntryInput{
+		{Player: "Yuge", Team: 1, Rank: 2, Port: 1, Character: "lucina"},
+		{Player: "Akana", Team: 2, Rank: 3, Port: 2},
+		{CPU: true, Team: 3, Rank: 1, Port: 3, Character: "mario"},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = c.GetOrCreatePlayer("Haruka")
+	if err := c.ReassignEntry(m.ID, 1, "Haruka"); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := c.MatchByID(m.ID)
+	byPort := map[int]Entry{}
+	for _, e := range got.Entries {
+		byPort[e.Port] = e
+	}
+	if byPort[1].PlayerName != "Haruka" || byPort[1].Character != "lucina" || byPort[1].Rank != 2 || !byPort[3].CPU || byPort[2].PlayerName != "Akana" {
+		t.Fatalf("after reassign: %+v", got.Entries)
+	}
+	if err := c.ReassignEntry(m.ID, 1, "Nobody"); err == nil {
+		t.Fatal("an unknown player must be an error, not created")
+	}
+}

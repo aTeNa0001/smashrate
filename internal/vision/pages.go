@@ -234,6 +234,7 @@ func mergeBurst(b *burst) (merged *Reading, identity *burstEntry) {
 	type votes map[string]int
 	for i := range m.Slots {
 		ranks, names, chars := votes{}, votes{}, votes{}
+		seen := 0 // frames of a page that shows the tags
 		rankSlot := map[string]SlotReading{}
 		nameSlot := map[string]SlotReading{}
 		charSlot := map[string]SlotReading{}
@@ -250,6 +251,7 @@ func mergeBurst(b *burst) (merged *Reading, identity *burstEntry) {
 				rankSlot[key] = s
 			}
 			if r.Page != PageReady {
+				seen += e.count
 				switch {
 				case s.Placeholder:
 					names["#"] += e.count
@@ -273,6 +275,14 @@ func mergeBurst(b *burst) (merged *Reading, identity *burstEntry) {
 		if k := top(names); k != "" {
 			o := nameSlot[k]
 			s.Name, s.Placeholder, s.NameDist, s.NameHash = o.Name, o.Placeholder, o.NameDist, o.NameHash
+			// A name read on one frame of many, where the others knew no
+			// name, may be a tag still sliding in that hashed close to
+			// someone else's (live 2026-11-21 15:11: one frame of 12 named
+			// 1P "ゆげどおしをまたあか", the rest nobody, and that one vote
+			// won), or the one frame a sparkle spared. It is kept but marked
+			// weak: the record worker checks it with OCR (see handle). A
+			// screen seen for only a frame or two keeps its single vote.
+			s.NameWeak = k != "#" && names[k] == 1 && seen >= 3
 		}
 		if k := top(chars); k != "" {
 			o := charSlot[k]
