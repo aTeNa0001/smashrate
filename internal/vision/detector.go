@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"image"
 	_ "image/jpeg" // enable JPEG decoding for FileSource
+	"math/bits"
 	"strconv"
 	"strings"
 	"sync"
@@ -109,12 +110,35 @@ func (d *Detector) Reload(c *core.Core) error {
 		if err != nil {
 			return err
 		}
+		if kind == KindScreen {
+			list = usableScreens(list)
+		}
 		ts[kind] = list
 	}
 	d.mu.Lock()
 	d.templates = ts
 	d.mu.Unlock()
 	return nil
+}
+
+// minScreenBits is the least text a page's first-panel hash must show. The
+// stat labels light 16-32 of the 64 cells; a region with next to nothing
+// in it (2 cells) is not that page, and a template of it matches any dark
+// frame: 2026-11-22 the "this is the results screen" button was pressed
+// on a 3-player screen as 2-player, the 2-player region fell on an empty
+// stretch of a panel, and that template then took a Mac desktop, a scene
+// transition and the 3-player screen itself for 2-player results.
+const minScreenBits = 8
+
+// usableScreens drops screen templates too blank to tell anything.
+func usableScreens(list []core.Template) []core.Template {
+	out := list[:0:0]
+	for _, t := range list {
+		if bits.OnesCount64(t.Hash) >= minScreenBits {
+			out = append(out, t)
+		}
+	}
+	return out
 }
 
 // TemplateCount returns how many templates of a kind are loaded.
@@ -140,6 +164,9 @@ var builtinRanks = []core.Template{
 	{Kind: KindRank, Label: "3", Hash: 0x1c7eff071e3e3f00},
 	{Kind: KindRank, Label: "3", Hash: 0x3e7fe7073e3f0700},
 	{Kind: KindRank, Label: "3", Hash: 0x1e7fe7071e3e0f00},
+	// the card page's "3" (3-player cards, office 2026-11-22): its darker
+	// lower half falls out of the numeral mask
+	{Kind: KindRank, Label: "3", Hash: 0x3e7f271e1f070000},
 	{Kind: KindRank, Label: "4", Hash: 0x0e1e3e6e4efffe0e},
 	{Kind: KindRank, Label: "4", Hash: 0x0e1e3e2e6efffe06},
 	{Kind: KindRank, Label: "4", Hash: 0x0e1e3e6eeeffee0e},
@@ -343,6 +370,9 @@ func Teach(c *core.Core, cfg config.VisionConfig, img image.Image, players int, 
 	}
 	b := img.Bounds()
 	ph, bh := screenHashes(img, layout)
+	if bits.OnesCount64(ph) < minScreenBits {
+		return fmt.Errorf("no stat labels where the %d-player screen has them: not the %d-player results screen", players, players)
+	}
 	if err := c.AddTemplate(KindScreen, layout.ScreenLabel(), ph); err != nil {
 		return err
 	}

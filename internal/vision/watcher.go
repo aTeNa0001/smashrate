@@ -73,6 +73,8 @@ type Watcher struct {
 	lastHash   uint64
 	lastChange time.Time
 	now        func() time.Time // tests
+	// the picture inside the console's border (capture goroutine only)
+	area areaTracker
 }
 
 // burst is one appearance of the results screen: every reading made while
@@ -542,6 +544,8 @@ func (w *Watcher) pollSeconds() int {
 // been visible for SettleSeconds (see Flush). Exported for tests.
 func (w *Watcher) Process(img image.Image) {
 	now := w.now()
+	// everything below reads the picture, not the border around it
+	img = w.area.frame(img)
 	h := DHash(img, img.Bounds())
 	w.mu.Lock()
 	w.lastFrame = img
@@ -727,6 +731,28 @@ func (w *Watcher) frameRate() float64 {
 }
 
 func (w *Watcher) handle(img image.Image, samples []image.Image, r *Reading) {
+	// Placements first: a reading that cannot be recorded must not OCR
+	// tags and register people (2026-11-22: a 3-player screen read as a
+	// 2-player one, no placement on it, still created a player "ー3P骭").
+	read := 0
+	for _, s := range r.Slots {
+		if s.Rank > 0 {
+			read++
+		}
+	}
+	if read == 0 {
+		// not one numeral where this screen has them: not a results screen
+		// (a desktop, a transition) whatever its template said
+		log.Printf("vision: %d-player %s reading with no placement read; not recorded", r.Players, r.Page)
+		w.mu.Lock()
+		w.stats.LastMessage, w.stats.LastMessageAt = "順位がひとつも読めなかったためリザルト画面ではないと判断しました（記録なし）", time.Now()
+		w.mu.Unlock()
+		return
+	}
+	if read < len(r.Slots) {
+		w.note("順位が読めなかったため記録していません。手動で `record` してください。")
+		return
+	}
 	w.keepFrame(img)
 	layout := r.Layout
 	var in core.MatchInput
@@ -868,7 +894,13 @@ func (w *Watcher) handle(img image.Image, samples []image.Image, r *Reading) {
 	}
 
 	var msg []string
-	if len(placeholders) > 0 {
+	complete := len(in.Entries) >= 2
+	for _, e := range in.Entries {
+		if e.Rank == 0 {
+			complete = false
+		}
+	}
+	if len(placeholders) > 0 && len(unidentified) == 0 && complete {
 		// CPU fighters or humans without a name tag: the match is kept for
 		// the record (see core.Rated) but moves nobody's rating
 		msg = append(msg, fmt.Sprintf("列 %v は CPU か名前タグ未設定なので、この試合はレート対象外として記録します。人同士の試合は本体の「名前」で各自の名前を選んでください。", placeholders))
@@ -881,12 +913,6 @@ func (w *Watcher) handle(img image.Image, samples []image.Image, r *Reading) {
 	}
 	if len(unknown) > 0 {
 		msg = append(msg, "未知の画像があります。`learn <画像ID> <ラベル>` で教えてください:\n  "+strings.Join(unknown, "\n  "))
-	}
-	complete := len(in.Entries) >= 2
-	for _, e := range in.Entries {
-		if e.Rank == 0 {
-			complete = false
-		}
 	}
 	if len(unidentified) == 0 && complete {
 		if w.repeat(in) {

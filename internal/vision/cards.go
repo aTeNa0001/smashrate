@@ -26,41 +26,81 @@ type cardSlot struct {
 }
 
 // cardSlots are the two cards of the 1-on-1 card page (measured on the
-// live 2026-11-21 frames).
+// live 2026-11-21 frames; as fractions of the picture, which there was 95%
+// of the frame, see area.go).
 var cardSlots = []cardSlot{
 	{
-		Rank: config.Region{X: 0.34, Y: 0.03, W: 0.12, H: 0.21},
-		Char: config.Region{X: 0.155, Y: 0.70, W: 0.22, H: 0.11},
-		Name: config.Region{X: 0.205, Y: 0.83, W: 0.13, H: 0.055},
-		Band: config.Region{X: 0.17, Y: 0.82, W: 0.15, H: 0.05},
+		Rank: config.Region{X: 0.332, Y: 0.005, W: 0.126, H: 0.221},
+		Char: config.Region{X: 0.137, Y: 0.711, W: 0.232, H: 0.116},
+		Name: config.Region{X: 0.189, Y: 0.847, W: 0.137, H: 0.058},
+		Band: config.Region{X: 0.153, Y: 0.837, W: 0.158, H: 0.053},
 	},
 	{
-		Rank: config.Region{X: 0.71, Y: 0.02, W: 0.13, H: 0.24},
-		Char: config.Region{X: 0.545, Y: 0.70, W: 0.20, H: 0.12},
-		Name: config.Region{X: 0.598, Y: 0.825, W: 0.13, H: 0.055},
-		Band: config.Region{X: 0.56, Y: 0.815, W: 0.15, H: 0.05},
+		Rank: config.Region{X: 0.721, Y: 0, W: 0.137, H: 0.247},
+		Char: config.Region{X: 0.547, Y: 0.711, W: 0.211, H: 0.126},
+		Name: config.Region{X: 0.603, Y: 0.842, W: 0.137, H: 0.058},
+		Band: config.Region{X: 0.563, Y: 0.832, W: 0.158, H: 0.053},
 	},
 }
 
-// PageCards is the 1-on-1 card page.
+// cardSlots3 are the three cards of the 3-player card page (measured on
+// the office's 2026-11-22 20:12 frames, which stayed on it for a minute):
+// equal cards at a pitch of 0.326, placement at the top right (the
+// winner's, behind its laurels, reaches further left and higher), caption
+// over the black strip, badge and name tag under it.
+var cardSlots3 = func() []cardSlot {
+	var out []cardSlot
+	for _, l := range []float64{0.015, 0.342, 0.668} {
+		out = append(out, cardSlot{
+			Rank: config.Region{X: l + 0.19, Y: 0, W: 0.135, H: 0.235},
+			Char: config.Region{X: l + 0.005, Y: 0.715, W: 0.20, H: 0.115},
+			Name: config.Region{X: l + 0.06, Y: 0.83, W: 0.15, H: 0.07},
+			Band: config.Region{X: l + 0.14, Y: 0.84, W: 0.05, H: 0.04},
+		})
+	}
+	return out
+}()
+
+// cardPages are the card pages by player count.
+var cardPages = map[int][]cardSlot{2: cardSlots, 3: cardSlots3}
+
+// PageCards is the card page (1-on-1 and 3 players).
 const PageCards = "cards"
 
-// detectCards reads img as the 1-on-1 card page, if it is one.
+// detectCards reads img as a card page, if it is one.
 func (d *Detector) detectCards(img image.Image) (*Reading, bool) {
-	layout, ok := d.cfg.Layout(2, "")
-	if !ok || len(layout.Slots) != 2 {
+	for _, n := range []int{2, 3} {
+		if r, ok := d.detectCardsOf(img, n); ok {
+			return r, true
+		}
+	}
+	return nil, false
+}
+
+// detectCardsOf reads img as the n-player card page.
+func (d *Detector) detectCardsOf(img image.Image, n int) (*Reading, bool) {
+	slots := cardPages[n]
+	layout, ok := d.cfg.Layout(n, "")
+	if !ok || len(layout.Slots) != n || len(slots) != n {
 		return nil, false
 	}
 	b := img.Bounds()
-	r := &Reading{Players: 2, Layout: layout, Page: PageCards, Cards: true}
+	r := &Reading{Players: n, Layout: layout, Page: PageCards, Cards: true}
 	seen := map[int]bool{}
-	for i, c := range cardSlots {
+	unread := 0
+	for i, c := range slots {
 		sr := SlotReading{Port: layout.Slots[i].Port, CaptionTop: -1}
 		d.readRank(img, c.Rank, &sr)
-		if sr.Rank < 1 || sr.Rank > 2 || seen[sr.Rank] {
+		switch {
+		case sr.Rank == 0 && n >= 3 && sr.RankHash != 0 && unread == 0:
+			// a numeral is there but not one known in this font: with
+			// three cards one can be inferred from the other two (below)
+			unread++
+		case sr.Rank < 1 || sr.Rank > n || seen[sr.Rank]:
 			return nil, false
+		default:
+			seen[sr.Rank] = true
 		}
-		seen[sr.Rank] = true
 		// a caption: white text in the black strip above the band
 		if _, ok := whiteBox(img, Rect(b, c.Char)); !ok {
 			return nil, false
@@ -91,6 +131,15 @@ func (d *Detector) detectCards(img image.Image) (*Reading, bool) {
 			sr.CharDist = dist
 		}
 		r.Slots = append(r.Slots, sr)
+	}
+	if unread > 0 {
+		fillMissingRank(r)
+		for i := range r.Slots {
+			if r.Slots[i].Rank == 0 {
+				return nil, false
+			}
+			r.Slots[i].Winner = r.Slots[i].Rank == 1
+		}
 	}
 	return r, true
 }

@@ -17,7 +17,7 @@ func TestCardPageIsRead(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	files, _ := filepath.Glob(filepath.Join("testdata", "cards", "cards-2p-*.jpg"))
+	files, _ := filepath.Glob(filepath.Join("testdata", "cards", "cards-2p-*.jpg")) // 3p: office_test.go
 	if len(files) < 3 {
 		t.Fatalf("card frames: %v", files)
 	}
@@ -26,7 +26,7 @@ func TestCardPageIsRead(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		r, ok := det.Detect(img)
+		r, ok := det.Detect(Normalize(img)) // as the watcher sees it
 		if !ok || !r.Cards || r.Page != PageCards {
 			t.Errorf("%s: not read as the card page (%v)", filepath.Base(f), r)
 			continue
@@ -59,7 +59,7 @@ func TestOnlyTheCardPageIsReadAsCards(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, ok := det.detectCards(img); ok {
+		if _, ok := det.detectCards(Normalize(img)); ok {
 			t.Errorf("%s read as the card page", filepath.Base(f))
 		}
 	}

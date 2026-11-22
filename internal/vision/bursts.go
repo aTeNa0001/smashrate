@@ -211,7 +211,7 @@ func Replay(det *Detector, dir string) (*ReplayResult, error) {
 			return nil, fmt.Errorf("%s: %w", name, err)
 		}
 		res.Frames++
-		r, ok := det.Detect(img)
+		r, ok := det.Detect(Normalize(img))
 		if !ok {
 			res.Readings["(not a results screen)"]++
 			continue

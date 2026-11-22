@@ -1,0 +1,138 @@
+package vision
+
+import (
+	"image"
+	"path/filepath"
+	"testing"
+
+	"github.com/aTeNa0001/smashrate/internal/config"
+	"github.com/aTeNa0001/smashrate/internal/core"
+)
+
+// The office's Switch shrinks its picture to 95% inside a black border
+// (2026-11-22: nothing recorded all day). These are its frames.
+
+func officeFrame(t *testing.T, name string) image.Image {
+	t.Helper()
+	img, err := OpenFiles(filepath.Join("testdata", name)).Next()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return img
+}
+
+// The border is found on the office's frames, on full-size and half-size
+// ones alike, and on none of the frames captured at full size at home.
+func TestTheShrunkPictureIsFound(t *testing.T) {
+	for name, want := range map[string]image.Rectangle{
+		"office/results-3p-bordered-mii-pikachu-lucas.jpg": image.Rect(48, 27, 1872, 1053),
+		"victory/victory-2p-zss.jpg":                       image.Rect(48, 27, 1872, 1053),
+		"cards/cards-3p-zelda-joker-pikachu.jpg":           image.Rect(24, 14, 936, 527),
+		"cards/cards-2p-lucina-iceclimbers-a.jpg":          image.Rect(24, 14, 936, 527),
+	} {
+		got, ok := ActiveArea(officeFrame(t, name))
+		if !ok || !near(got, want) {
+			t.Errorf("%s: area %v (%v), want %v", name, got, ok, want)
+		}
+	}
+	home, _ := filepath.Glob(filepath.Join("testdata", "corpus", "*.jpg"))
+	for _, f := range home {
+		img, _ := OpenFiles(f).Next()
+		if r, ok := ActiveArea(img); ok && r != img.Bounds() {
+			t.Errorf("%s: a border found on a full picture: %v", filepath.Base(f), r)
+		}
+	}
+}
+
+// The 3-player results screen on the shrunk picture is read with the
+// templates learned at home on a full one: three players, placements
+// 1/3/2. Read as the frame came, it was not.
+func TestThreePlayerResultsOnTheShrunkPicture(t *testing.T) {
+	c, _ := core.Open(":memory:")
+	defer c.Close()
+	cfg := config.Default().Vision
+	home := officeFrame(t, "corpus/results-3p-humans.jpg")
+	if err := TeachPage(c, cfg, home, 3, "", PageResults, nil, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	det, _ := NewDetector(cfg, c)
+	office := officeFrame(t, "office/results-3p-bordered-mii-pikachu-lucas.jpg")
+	r, ok := det.Detect(Normalize(office))
+	if !ok || r.Players != 3 || r.Page != PageResults {
+		t.Fatalf("not read as the 3-player results screen: %+v", r)
+	}
+	for i, want := range []int{1, 3, 2} {
+		if r.Slots[i].Rank != want {
+			t.Errorf("P%d: placement %d, want %d (dist %d)", i+1, r.Slots[i].Rank, want, r.Slots[i].RankDist)
+		}
+	}
+}
+
+// A screen template with next to nothing in it is never learned and, if
+// one is in the database already, never used: the ones learned at the
+// office by pressing "results screen, 2 players" on the 3-player screen
+// took that screen (and a computer desktop) for a 2-player one.
+func TestBlankScreenTemplatesAreIgnored(t *testing.T) {
+	c, _ := core.Open(":memory:")
+	defer c.Close()
+	cfg := config.Default().Vision
+	office := Normalize(officeFrame(t, "office/results-3p-bordered-mii-pikachu-lucas.jpg"))
+	if err := TeachPage(c, cfg, office, 2, "", PageResults, nil, nil, nil); err == nil {
+		t.Error("the 3-player screen was learned as the 2-player one")
+	}
+	// the templates as they were learned live
+	_ = c.AddTemplate(KindScreen, "results:2", 0x0101000000000000)
+	_ = c.AddTemplate(KindBand, "results:2", 0xe1c1f07f6040330f)
+	if err := TeachPage(c, cfg, officeFrame(t, "corpus/results-3p-humans.jpg"), 3, "", PageResults, nil, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	det, _ := NewDetector(cfg, c)
+	if n := det.TemplateCount(KindScreen); n != 1 {
+		t.Errorf("%d screen templates loaded, want only the 3-player one", n)
+	}
+	if r, ok := det.Detect(office); !ok || r.Players != 3 {
+		t.Errorf("read as %+v, want the 3-player screen", r)
+	}
+	dark := image.NewRGBA(image.Rect(0, 0, 1920, 1080))
+	if r, ok := det.Detect(dark); ok {
+		t.Errorf("a black frame read as %+v", r)
+	}
+}
+
+// The 3-player card page (shown at the start of the results screen, and
+// left up for a minute at the office) is read: placements 3/2/1, no CPU.
+func TestThreePlayerCardPageIsRead(t *testing.T) {
+	c, _ := core.Open(":memory:")
+	defer c.Close()
+	det, _ := NewDetector(config.Default().Vision, c)
+	r, ok := det.Detect(Normalize(officeFrame(t, "cards/cards-3p-zelda-joker-pikachu.jpg")))
+	if !ok || !r.Cards || r.Players != 3 {
+		t.Fatalf("not read as the 3-player card page: %+v", r)
+	}
+	for i, want := range []int{3, 2, 1} {
+		s := r.Slots[i]
+		if s.Rank != want || s.GreyPanel || s.Placeholder {
+			t.Errorf("card %d: placement %d grey %v, want %d and a person", i+1, s.Rank, s.GreyPanel, want)
+		}
+	}
+}
+
+// A reading with no placement at all is not recorded and creates nobody:
+// a desktop or a transition the screen templates let through.
+func TestAReadingWithoutPlacementsCreatesNobody(t *testing.T) {
+	c, w, f1, _ := setupBurst(t, 0)
+	layout, _ := w.cfg.Layout(2, "")
+	w.handle(f1, nil, &Reading{Players: 2, Page: PageResults, Layout: layout, Slots: []SlotReading{{Port: 1}, {Port: 2}}})
+	ps, err := c.Players()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range ps {
+		if p.Name != "Taro" && p.Name != "Hanako" && p.Name != core.CPUName {
+			t.Errorf("player %q created", p.Name)
+		}
+	}
+	if ms, _ := c.Matches(10, 0); len(ms) != 0 {
+		t.Errorf("recorded: %+v", ms)
+	}
+}

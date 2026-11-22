@@ -3,6 +3,7 @@ package vision
 import (
 	"fmt"
 	"image"
+	"math/bits"
 	"sort"
 	"strconv"
 	"strings"
@@ -144,6 +145,9 @@ func TeachPage(c *core.Core, cfg config.VisionConfig, img image.Image, players i
 	}
 	ph, bh := pageHashes(img, layout, page)
 	label := pageLabel(layout, page)
+	if bits.OnesCount64(ph) < minScreenBits {
+		return fmt.Errorf("nothing where the %s page has its text: not that page", label)
+	}
 	if err := c.AddTemplate(KindScreen, label, ph); err != nil {
 		return err
 	}

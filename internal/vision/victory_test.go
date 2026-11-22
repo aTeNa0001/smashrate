@@ -25,6 +25,7 @@ func TestVictoryScreenIsRecognised(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		img = Normalize(img) // as the watcher sees it
 		if !det.IsVictory(img) {
 			var one, two SlotReading
 			det.readRank(img, victoryOne, &one)
@@ -40,7 +41,7 @@ func TestVictoryScreenIsRecognised(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if det.IsVictory(img) {
+		if det.IsVictory(Normalize(img)) {
 			t.Errorf("%s taken for the victory screen", filepath.Base(f))
 		}
 	}

@@ -564,6 +564,7 @@ func visionCmd(cfg config.Config, c *core.Core, args []string) error {
 		if !ok {
 			return fmt.Errorf("no layout for %d players (mode %q)", *players, *mode)
 		}
+		img = vision.Normalize(img)
 		b := img.Bounds()
 		save := func(name string, r config.Region) error {
 			crop := vision.Crop(img, vision.Rect(b, r))
@@ -618,6 +619,7 @@ func visionCmd(cfg config.Config, c *core.Core, args []string) error {
 		if err != nil {
 			return err
 		}
+		img = vision.Normalize(img)
 		if err := vision.TeachPage(c, cfg.Vision, img, *players, *mode, *page, splitCSV(*chars), splitCSV(*ranks), splitCSV(*names)); err != nil {
 			return err
 		}
@@ -657,6 +659,10 @@ func visionCmd(cfg config.Config, c *core.Core, args []string) error {
 		if err != nil {
 			return err
 		}
+		if a, ok := vision.ActiveArea(img); ok && a != img.Bounds() {
+			fmt.Printf("picture inside a border: %v of %v\n", a, img.Bounds())
+		}
+		img = vision.Normalize(img)
 		r, ok := det.Detect(img)
 		if !ok {
 			fmt.Printf("not a results screen (needs panel dist <= %d and band dist <= %d), image %dx%d\n", cfg.Vision.ScreenThreshold, cfg.Vision.BandThreshold, img.Bounds().Dx(), img.Bounds().Dy())

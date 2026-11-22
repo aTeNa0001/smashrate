@@ -107,8 +107,12 @@ func rgbAt(img image.Image, x, y int) (r, g, b uint8) {
 // toRGBA returns img as an *image.RGBA, converting a YUYV frame; other
 // image types are returned unchanged.
 func toRGBA(img image.Image) image.Image {
-	if p, ok := img.(*YUYV); ok {
+	switch p := img.(type) {
+	case *YUYV:
 		return p.ToRGBA()
+	case *framed:
+		// the picture only, its border cut off
+		return asRGBA(p.img).SubImage(p.r)
 	}
 	return img
 }
@@ -122,6 +126,8 @@ func asRGBA(img image.Image) *image.RGBA {
 		return p
 	case *YUYV:
 		return p.ToRGBA()
+	case *framed:
+		return asRGBA(p.img).SubImage(p.r).(*image.RGBA)
 	}
 	b := img.Bounds()
 	out := image.NewRGBA(b)
