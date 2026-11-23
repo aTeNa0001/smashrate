@@ -4,6 +4,7 @@ import (
 	"image"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/aTeNa0001/smashrate/internal/config"
 	"github.com/aTeNa0001/smashrate/internal/core"
@@ -148,6 +149,59 @@ func TestOneMatchReadAgainIsOneRecord(t *testing.T) {
 		{Port: 1, Rank: 1, Name: "Taro", Char: "mario"}, {Port: 2, Rank: 2, Name: "Hanako", Char: "link"}}})
 	if ms, _ := c.Matches(10, 0); len(ms) != 2 {
 		t.Errorf("%d matches after a different result, want 2", len(ms))
+	}
+}
+
+// Capture stopped on the results screen shows that screen again when it
+// resumes, minutes later or after a restart: it is not a new match unless
+// one was played in between (a moving picture for playedEnough).
+func TestTheSameResultsAfterAPauseIsOneRecord(t *testing.T) {
+	c, w, f1, _ := setupBurst(t, 0)
+	clock := time.Date(2026, 11, 23, 23, 0, 0, 0, time.UTC)
+	w.now = func() time.Time { return clock }
+	layout, _ := w.cfg.Layout(2, "")
+	result := &Reading{Players: 2, Page: PageResults, Layout: layout, Slots: []SlotReading{
+		{Port: 1, Rank: 1, Name: "Taro", Char: "mario"}, {Port: 2, Rank: 2, Name: "Hanako", Char: "link"}}}
+	count := func() int {
+		ms, _ := c.Matches(10, 0)
+		return len(ms)
+	}
+	w.handle(f1, nil, result)
+	clock = clock.Add(10 * time.Minute) // paused, then resumed on the same screen
+	w.handle(f1, nil, result)
+	if n := count(); n != 1 {
+		t.Fatalf("after a pause: %d matches, want 1", n)
+	}
+	// a restart: the last match is read back from the database
+	w2, err := NewWatcher(w.cfg, c, t.TempDir(), func(string) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w2.now = func() time.Time { return clock }
+	w2.handle(f1, nil, result)
+	if n := count(); n != 1 {
+		t.Fatalf("after a restart: %d matches, want 1", n)
+	}
+	// a static picture (No Signal) for minutes is no match
+	still := noise()
+	for i := 0; i < 120; i++ {
+		clock = clock.Add(time.Second)
+		w2.Process(still)
+	}
+	w2.handle(f1, nil, result)
+	if n := count(); n != 1 {
+		t.Fatalf("after a still picture: %d matches, want 1", n)
+	}
+	// a match played: the same result again is a new match
+	for i := 0; i < 40; i++ {
+		clock = clock.Add(time.Second)
+		img := image.NewRGBA(image.Rect(0, 0, 640, 360))
+		paint(img, img.Bounds(), int64(1000+i))
+		w2.Process(img)
+	}
+	w2.handle(f1, nil, result)
+	if n := count(); n != 2 {
+		t.Fatalf("after a match: %d matches, want 2", n)
 	}
 }
 

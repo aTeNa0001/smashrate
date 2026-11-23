@@ -71,6 +71,13 @@ type Watcher struct {
 	lastMatch  int64          // its id
 	lastPeople map[int]string // its entries that are people, not CPUs, by port
 	cooldown   time.Time
+	// played is how long a moving picture other than the results screen has
+	// been seen since the last match was recorded: evidence that another
+	// match was played (see sameMatch). playHash and playAt sample the
+	// picture once a second (capture goroutine only).
+	played   time.Duration
+	playHash uint64
+	playAt   time.Time
 	// picture-change tracking for idling
 	lastHash   uint64
 	lastChange time.Time
@@ -141,7 +148,18 @@ func NewWatcher(cfg config.VisionConfig, c *core.Core, dataDir string, notify fu
 	} else {
 		log.Printf("vision: name-tag OCR disabled; unknown tags must be labelled by hand")
 	}
-	return &Watcher{cfg: cfg, core: c, det: det, dataDir: dataDir, notify: notify, ocr: eng, pending: map[string]pendingCrop{}, now: time.Now}, nil
+	w := &Watcher{cfg: cfg, core: c, det: det, dataDir: dataDir, notify: notify, ocr: eng, pending: map[string]pendingCrop{}, now: time.Now}
+	// the last match recorded before a restart: its results screen may be
+	// the first thing seen when capture starts again
+	if ms, err := c.Matches(1, 0); err == nil && len(ms) == 1 {
+		var in core.MatchInput
+		for _, e := range ms[0].Entries {
+			in.Entries = append(in.Entries, core.EntryInput{Player: e.PlayerName, Port: e.Port, Rank: e.Rank, CPU: e.CPU})
+		}
+		w.lastSeen, w.lastPeople = placementKey(in)
+		w.lastMatch = ms[0].ID
+	}
+	return w, nil
 }
 
 // SetOCR replaces the OCR engine (tests, or a custom engine).
@@ -562,6 +580,7 @@ func (w *Watcher) Process(img image.Image) {
 	}
 	reading, ok := w.det.Detect(img)
 	if !ok {
+		w.notePlay(h, now)
 		// the screen is gone: record what was collected, unless it was seen
 		// a moment ago (one unrecognised frame does not end an appearance)
 		if b := w.burst; b == nil || now.Sub(b.last) >= goneGrace {
@@ -699,9 +718,33 @@ func (w *Watcher) runRecord(j *recordJob) {
 // Drain waits until every vote handed to the record worker is recorded.
 func (w *Watcher) Drain() { w.pendingJobs.Wait() }
 
-// sameMatch reports whether in is the match recorded last, read again
-// within CooldownSeconds: the same placement on every port and no port
-// with two different people on it. A port read as a CPU on one reading and
+// playedEnough is how long a moving picture (other than the results
+// screen) must be seen after a match is recorded before the same result
+// counts as a new match: a match plus the screens around it take longer.
+const playedEnough = 30 * time.Second
+
+// notePlay samples a frame that is not the results screen once a second
+// and adds the time to w.played when the picture moved. A pause (capture
+// idle, the Switch asleep, No Signal) adds nothing, however long.
+func (w *Watcher) notePlay(h uint64, now time.Time) {
+	gap := now.Sub(w.playAt)
+	if !w.playAt.IsZero() && gap < time.Second {
+		return
+	}
+	if !w.playAt.IsZero() && Hamming(h, w.playHash) > changedBits {
+		w.mu.Lock()
+		w.played += min(gap, 2*time.Second)
+		w.mu.Unlock()
+	}
+	w.playHash, w.playAt = h, now
+}
+
+// sameMatch reports whether in is the match recorded last, read again: the
+// same placement on every port, no port with two different people on it,
+// and no match played since (within CooldownSeconds, or with less than
+// playedEnough of moving picture seen since; 2026-11-23: capture stopped on
+// the results screen shows that screen again when it resumes, minutes
+// later or after a restart). A port read as a CPU on one reading and
 // as a person on another is no contradiction: one screen reads that way as
 // its panels flip (a tag read on one page and not on the next, a
 // half-flipped panel taken for a CPU's), and on 2026-11-23 one 4-player
@@ -712,7 +755,7 @@ func (w *Watcher) sameMatch(in core.MatchInput) (id int64, better bool) {
 	key, people := placementKey(in)
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if w.lastMatch == 0 || key != w.lastSeen || !w.now().Before(w.cooldown) {
+	if w.lastMatch == 0 || key != w.lastSeen || (!w.now().Before(w.cooldown) && w.played >= playedEnough) {
 		return 0, false
 	}
 	for port, name := range people {
@@ -737,6 +780,7 @@ func (w *Watcher) recorded(in core.MatchInput, id int64) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.lastSeen, w.lastMatch, w.lastPeople, w.cooldown = key, id, people, w.now().Add(cd)
+	w.played = 0
 }
 
 // placementKey is a match's placements by port, and who of its entries
@@ -948,7 +992,8 @@ func (w *Watcher) handle(img image.Image, samples []image.Image, r *Reading) {
 	if len(unidentified) == 0 && complete {
 		id, better := w.sameMatch(in)
 		if id != 0 && !better {
-			return // the same match, recorded a moment ago
+			log.Printf("vision: the results screen of #%d again, no match played since; not recorded", id)
+			return
 		}
 		var m *core.Match
 		var err error

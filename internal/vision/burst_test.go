@@ -240,8 +240,8 @@ func TestBurstSurvivesADroppedFrame(t *testing.T) {
 		t.Fatalf("the appearance should span the gap: %+v", st)
 	}
 	// a longer gap is a real disappearance; the same result shown again
-	// within the cooldown is still one match, and after the cooldown it is
-	// a new match
+	// within the cooldown is still one match, and after the cooldown, a
+	// match played in between (a moving picture), it is a new match
 	gone(w)
 	w.Process(f1)
 	gone(w)
@@ -249,7 +249,9 @@ func TestBurstSurvivesADroppedFrame(t *testing.T) {
 		t.Fatalf("repeat within cooldown: %d", len(ms))
 	}
 	for i := 0; i < 61*4; i++ { // cooldown_seconds = 60 at 250 ms per frame
-		w.Process(noise())
+		img := image.NewRGBA(image.Rect(0, 0, 640, 360))
+		paint(img, img.Bounds(), int64(5000+i))
+		w.Process(img)
 	}
 	w.Process(f1)
 	gone(w)
