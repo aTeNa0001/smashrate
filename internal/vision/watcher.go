@@ -78,6 +78,10 @@ type Watcher struct {
 	played   time.Duration
 	playHash uint64
 	playAt   time.Time
+	// No Signal (see nosignal.go; capture goroutine only)
+	asleep     bool
+	nsSince    time.Time
+	sleepCheck time.Time
 	// picture-change tracking for idling
 	lastHash   uint64
 	lastChange time.Time
@@ -329,8 +333,12 @@ type Status struct {
 	LastScreenMs     int `json:"last_screen_ms"`
 	// Idle: ffmpeg is stopped because the picture has not changed; the board
 	// is probed periodically.
-	Idle          bool           `json:"idle"`
-	IdleSince     time.Time      `json:"idle_since"`
+	Idle      bool      `json:"idle"`
+	IdleSince time.Time `json:"idle_since"`
+	// Asleep: the board shows No Signal (the Switch is off or asleep);
+	// nothing is read until the picture comes back (see nosignal.go).
+	Asleep        bool           `json:"asleep"`
+	AsleepSince   time.Time      `json:"asleep_since"`
 	LastMessage   string         `json:"last_message"`
 	LastMessageAt time.Time      `json:"last_message_at"`
 	Pending       []string       `json:"pending"`
@@ -368,6 +376,8 @@ func (w *Watcher) StatusText() string {
 	var sb strings.Builder
 	if s.LastFrameAt.IsZero() {
 		sb.WriteString("キャプチャ: 映像がまだ来ていない（Switch の電源とキャプチャボードの USB を確認）")
+	} else if s.Asleep {
+		fmt.Fprintf(&sb, "キャプチャ: Switch オフ（%s から No Signal。取り込みを止め、電源が入ると十数秒で再開）", s.AsleepSince.Local().Format("15:04"))
 	} else if s.Idle {
 		fmt.Fprintf(&sb, "キャプチャ: 待機中（%s から映像に変化なし。定期的に確認し、変化があれば再開）", s.IdleSince.Local().Format("15:04"))
 	} else {
@@ -440,7 +450,8 @@ func (w *Watcher) consume(ctx context.Context, src FrameSource, idling bool) err
 			return err
 		}
 		w.Process(img)
-		if idling && idleAfter > 0 && w.burst == nil && w.now().Sub(w.lastChange) >= idleAfter {
+		// the Switch off (No Signal) idles at once (see nosignal.go)
+		if idling && w.burst == nil && (w.asleep || (idleAfter > 0 && w.now().Sub(w.lastChange) >= idleAfter)) {
 			return errIdle
 		}
 	}
@@ -502,7 +513,12 @@ func (w *Watcher) idle(ctx context.Context, open func() (FrameSource, error)) Fr
 	w.mu.Lock()
 	w.stats.Idle, w.stats.IdleSince = true, w.now()
 	w.mu.Unlock()
-	log.Printf("vision: picture unchanged for %ds; capture paused, probing every %ds", w.cfg.IdleAfterSeconds, w.pollSeconds())
+	off := w.asleep // the Switch is off: wait for anything but No Signal
+	if off {
+		log.Printf("vision: No Signal (the Switch is off or asleep); capture stopped, probing every %ds", w.pollSeconds())
+	} else {
+		log.Printf("vision: picture unchanged for %ds; capture paused, probing every %ds", w.cfg.IdleAfterSeconds, w.pollSeconds())
+	}
 	defer func() {
 		w.mu.Lock()
 		w.stats.Idle = false
@@ -529,15 +545,25 @@ func (w *Watcher) idle(ctx context.Context, open func() (FrameSource, error)) Fr
 		detections := w.stats.Detections
 		w.mu.Unlock()
 		live, got := false, false
+		var last image.Image
 		for w.now().Before(deadline) && ctx.Err() == nil {
 			img, err := src.Next()
 			if err != nil {
 				break
 			}
-			got = true
+			got, last = true, img
+			if off {
+				continue // decided on the last frame: the logo is no picture
+			}
 			w.Process(img)
 			// same threshold as the one that declared the picture static
 			live = Hamming(DHash(img, img.Bounds()), ref) > changedBits
+		}
+		if off && got {
+			if live = !IsNoSignal(w.area.frame(last)); live {
+				w.wake(w.now())
+				w.Process(last)
+			}
 		}
 		w.Flush()
 		w.mu.Lock()
@@ -566,6 +592,13 @@ func (w *Watcher) Process(img image.Image) {
 	now := w.now()
 	// everything below reads the picture, not the border around it
 	img = w.area.frame(img)
+	if w.noSignal(img, now) {
+		w.mu.Lock()
+		w.lastFrame = img
+		w.stats.LastFrameAt = now
+		w.mu.Unlock()
+		return
+	}
 	h := DHash(img, img.Bounds())
 	w.mu.Lock()
 	w.lastFrame = img

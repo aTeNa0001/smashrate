@@ -27,7 +27,7 @@
 <tr><th>項目</th><th>値</th></tr>
 <tr><td>受信フレーム数</td><td class="n">{{$s.Frames}}</td></tr>
 <tr><td>最後のフレーム</td><td>{{if $s.LastFrameAt.IsZero}}<span class="down">まだ映像が来ていない</span>{{else}}{{date $s.LastFrameAt}}{{end}}</td></tr>
-<tr><td>取り込み</td><td>{{if $s.Idle}}待機中（{{date $s.IdleSince}} から映像に変化なし。CPU 節約のため停止し、定期的に確認。変化があれば自動で再開）{{else}}動作中{{end}}</td></tr>
+<tr><td>取り込み</td><td>{{if $s.Asleep}}Switch オフ（{{date $s.AsleepSince}} から No Signal。取り込みを止め、電源が入ると十数秒で再開）{{else if $s.Idle}}待機中（{{date $s.IdleSince}} から映像に変化なし。CPU 節約のため停止し、定期的に確認。変化があれば自動で再開）{{else}}動作中{{end}}</td></tr>
 <tr><td>リザルト画面を検出した回数</td><td class="n">{{$s.Detections}}</td></tr>
 <tr><td>最後の検出</td><td>{{if $s.LastDetectionAt.IsZero}}—{{else}}{{date $s.LastDetectionAt}}{{end}}</td></tr>
 <tr><td>リザルト画面が前回見えていた時間</td><td>{{if $s.LastScreenFrames}}{{f1 $s.ScreenSeconds}} 秒（{{$s.LastScreenFrames}} フレーム）{{else}}—{{end}}</td></tr>
