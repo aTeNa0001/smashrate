@@ -122,16 +122,24 @@ func main() {
 	case "fix":
 		err = fixCmd(c, args)
 	case "reassign":
-		// reassign <match-id> P<port> <player>: a tag read as the wrong person
-		if len(args) != 3 || len(args[1]) < 2 || (args[1][0] != 'P' && args[1][0] != 'p') {
-			err = errors.New("usage: reassign <match-id> P<port> <player>")
+		// reassign <match-id> P<port> <player> [-new]: a tag read as the
+		// wrong person (or as a CPU); -new registers a player not seen yet
+		const usage = "usage: reassign <match-id> P<port> <player> [-new]"
+		isNew := len(args) == 4 && args[3] == "-new"
+		if (len(args) != 3 && !isNew) || len(args[1]) < 2 || (args[1][0] != 'P' && args[1][0] != 'p') {
+			err = errors.New(usage)
 			break
 		}
 		id, e1 := strconv.ParseInt(args[0], 10, 64)
 		port, e2 := strconv.Atoi(args[1][1:])
 		if e1 != nil || e2 != nil {
-			err = errors.New("usage: reassign <match-id> P<port> <player>")
+			err = errors.New(usage)
 			break
+		}
+		if isNew {
+			if _, err = c.GetOrCreatePlayer(args[2]); err != nil {
+				break
+			}
 		}
 		err = c.ReassignEntry(id, port, args[2])
 	case "remove-player":

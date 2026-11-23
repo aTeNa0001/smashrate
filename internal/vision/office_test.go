@@ -117,6 +117,40 @@ func TestThreePlayerCardPageIsRead(t *testing.T) {
 	}
 }
 
+// One match read several times as its panels flip (2026-11-23 23:21: a
+// 4-player match recorded three times, with one, two and three people) is
+// one record: a reading naming more people corrects it, one naming fewer
+// is dropped.
+func TestOneMatchReadAgainIsOneRecord(t *testing.T) {
+	c, w, f1, _ := setupBurst(t, 0)
+	layout, _ := w.cfg.Layout(2, "")
+	read := func(second SlotReading) {
+		w.handle(f1, nil, &Reading{Players: 2, Page: PageResults, Layout: layout, Slots: []SlotReading{
+			{Port: 1, Rank: 2, Name: "Taro", Char: "mario"}, second}})
+	}
+	read(SlotReading{Port: 2, Rank: 1, Placeholder: true, Char: "link"}) // read as a CPU
+	read(SlotReading{Port: 2, Rank: 1, Name: "Hanako", Char: "link"})
+	read(SlotReading{Port: 2, Rank: 1, Placeholder: true}) // a half-flipped panel
+	ms, _ := c.Matches(10, 0)
+	if len(ms) != 1 {
+		t.Fatalf("%d matches recorded, want 1", len(ms))
+	}
+	for _, e := range ms[0].Entries {
+		if e.Port == 2 && (e.PlayerName != "Hanako" || e.CPU) {
+			t.Errorf("P2 is %q (CPU %v), want Hanako", e.PlayerName, e.CPU)
+		}
+	}
+	if !ms[0].Rated {
+		t.Error("the corrected match is not rated")
+	}
+	// another match, with other placements, is recorded
+	w.handle(f1, nil, &Reading{Players: 2, Page: PageResults, Layout: layout, Slots: []SlotReading{
+		{Port: 1, Rank: 1, Name: "Taro", Char: "mario"}, {Port: 2, Rank: 2, Name: "Hanako", Char: "link"}}})
+	if ms, _ := c.Matches(10, 0); len(ms) != 2 {
+		t.Errorf("%d matches after a different result, want 2", len(ms))
+	}
+}
+
 // A reading with no placement at all is not recorded and creates nobody:
 // a desktop or a transition the screen templates let through.
 func TestAReadingWithoutPlacementsCreatesNobody(t *testing.T) {

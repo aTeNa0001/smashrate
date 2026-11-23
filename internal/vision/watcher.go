@@ -61,14 +61,16 @@ type Watcher struct {
 	notify   func(string)
 	ocr      ocr.Engine // nil = disabled
 
-	mu        sync.Mutex
-	pending   map[string]pendingCrop
-	lastFrame image.Image
-	stats     Status
-	events    []Event // ring of recent notifications
-	burst     *burst  // readings collected while the results screen is visible
-	lastSeen  string
-	cooldown  time.Time
+	mu         sync.Mutex
+	pending    map[string]pendingCrop
+	lastFrame  image.Image
+	stats      Status
+	events     []Event        // ring of recent notifications
+	burst      *burst         // readings collected while the results screen is visible
+	lastSeen   string         // the last recorded match's placements by port (see sameMatch)
+	lastMatch  int64          // its id
+	lastPeople map[int]string // its entries that are people, not CPUs, by port
+	cooldown   time.Time
 	// picture-change tracking for idling
 	lastHash   uint64
 	lastChange time.Time
@@ -697,30 +699,59 @@ func (w *Watcher) runRecord(j *recordJob) {
 // Drain waits until every vote handed to the record worker is recorded.
 func (w *Watcher) Drain() { w.pendingJobs.Wait() }
 
-// repeat reports whether the same result (players and placements) was
-// recorded within CooldownSeconds, and otherwise remembers it. It is
-// checked on the resolved entries, not on the detector's raw reading: that
-// reading changes while the screen is up (a caption or tag learned by OCR
-// fills in), and two bursts of one screen must still count as one match.
-func (w *Watcher) repeat(in core.MatchInput) bool {
-	parts := make([]string, 0, len(in.Entries))
-	for _, e := range in.Entries {
-		parts = append(parts, fmt.Sprintf("%s=%d", e.Player, e.Rank))
+// sameMatch reports whether in is the match recorded last, read again
+// within CooldownSeconds: the same placement on every port and no port
+// with two different people on it. A port read as a CPU on one reading and
+// as a person on another is no contradiction: one screen reads that way as
+// its panels flip (a tag read on one page and not on the next, a
+// half-flipped panel taken for a CPU's), and on 2026-11-23 one 4-player
+// match was recorded three times, with one, two and three people in it.
+// better is true when this reading names more people than the recorded
+// one; the record is then corrected rather than kept.
+func (w *Watcher) sameMatch(in core.MatchInput) (id int64, better bool) {
+	key, people := placementKey(in)
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.lastMatch == 0 || key != w.lastSeen || !w.now().Before(w.cooldown) {
+		return 0, false
 	}
-	sort.Strings(parts)
-	key := strings.Join(parts, ";")
-	now := w.now()
+	for port, name := range people {
+		if was, ok := w.lastPeople[port]; ok && was != name {
+			return 0, false // other people: another match
+		}
+	}
+	if len(people) > len(w.lastPeople) {
+		w.lastPeople = people
+		return w.lastMatch, true
+	}
+	return w.lastMatch, false
+}
+
+// recorded remembers the match just recorded for sameMatch.
+func (w *Watcher) recorded(in core.MatchInput, id int64) {
+	key, people := placementKey(in)
 	cd := time.Duration(w.cfg.CooldownSeconds) * time.Second
 	if cd <= 0 {
 		cd = 60 * time.Second
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if now.Before(w.cooldown) && key == w.lastSeen {
-		return true
+	w.lastSeen, w.lastMatch, w.lastPeople, w.cooldown = key, id, people, w.now().Add(cd)
+}
+
+// placementKey is a match's placements by port, and who of its entries
+// are people (not CPUs), by port.
+func placementKey(in core.MatchInput) (key string, people map[int]string) {
+	parts := make([]string, 0, len(in.Entries))
+	people = map[int]string{}
+	for _, e := range in.Entries {
+		parts = append(parts, fmt.Sprintf("P%d=%d", e.Port, e.Rank))
+		if !e.CPU {
+			people[e.Port] = e.Player
+		}
 	}
-	w.cooldown, w.lastSeen = now.Add(cd), key
-	return false
+	sort.Strings(parts)
+	return strings.Join(parts, ";"), people
 }
 
 func (w *Watcher) frameRate() float64 {
@@ -915,10 +946,22 @@ func (w *Watcher) handle(img image.Image, samples []image.Image, r *Reading) {
 		msg = append(msg, "未知の画像があります。`learn <画像ID> <ラベル>` で教えてください:\n  "+strings.Join(unknown, "\n  "))
 	}
 	if len(unidentified) == 0 && complete {
-		if w.repeat(in) {
-			return // the same screen, recorded a moment ago
+		id, better := w.sameMatch(in)
+		if id != 0 && !better {
+			return // the same match, recorded a moment ago
 		}
-		m, err := w.core.RecordMatch(in)
+		var m *core.Match
+		var err error
+		if better {
+			if err = w.core.UpdateMatch(id, in); err == nil {
+				m, err = w.core.MatchByID(id)
+			}
+			if err == nil {
+				msg = append(msg, fmt.Sprintf("同じ試合を読み直して名前が増えたので #%d を更新しました。", id))
+			}
+		} else if m, err = w.core.RecordMatch(in); err == nil {
+			w.recorded(in, m.ID)
+		}
 		if err != nil {
 			msg = append(msg, "自動記録に失敗: "+err.Error())
 		} else {

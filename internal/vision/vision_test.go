@@ -439,6 +439,7 @@ func TestOCRLearnsCharactersRanksAndSkipsCPUs(t *testing.T) {
 	fake.byHash[hashOf(f2, layout.Slots[1].Name)] = "コ ン ピ ュ ー タ ー 2"
 	var msgs []string
 	w.notify = func(s string) { msgs = append(msgs, s) }
+	w.lastSeen = "" // another match, not the last one read again (same placements)
 	feed(w, f2)
 	if ms, _ = newestFirst(c); len(ms) != 3 || ms[0].Rated {
 		t.Fatalf("match with a CPU must be recorded unrated: %+v", ms)
