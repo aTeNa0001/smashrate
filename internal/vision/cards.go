@@ -88,6 +88,20 @@ func (d *Detector) detectCardsOf(img image.Image, n int) (*Reading, bool) {
 	r := &Reading{Players: n, Layout: layout, Page: PageCards, Cards: true}
 	seen := map[int]bool{}
 	unread := 0
+	// the cheap checks first, on every card: this runs on every frame, and
+	// reading the numerals (most of its cost) is wasted on gameplay
+	greys := make([]bool, len(slots))
+	for i, c := range slots {
+		// a caption: white text in the black strip above the band
+		if _, ok := whiteBox(img, Rect(b, c.Char)); !ok {
+			return nil, false
+		}
+		grey, ok := cardBand(img, Rect(b, c.Band))
+		if !ok {
+			return nil, false
+		}
+		greys[i] = grey
+	}
 	for i, c := range slots {
 		sr := SlotReading{Port: layout.Slots[i].Port, CaptionTop: -1}
 		d.readRank(img, c.Rank, &sr)
@@ -101,14 +115,7 @@ func (d *Detector) detectCardsOf(img image.Image, n int) (*Reading, bool) {
 		default:
 			seen[sr.Rank] = true
 		}
-		// a caption: white text in the black strip above the band
-		if _, ok := whiteBox(img, Rect(b, c.Char)); !ok {
-			return nil, false
-		}
-		grey, ok := cardBand(img, Rect(b, c.Band))
-		if !ok {
-			return nil, false
-		}
+		grey := greys[i]
 		sr.Winner = sr.Rank == 1
 		sr.CharRegion, sr.NameRegion = c.Char, c.Name
 		sr.NameHash = TagHash(img, Rect(b, c.Name))
