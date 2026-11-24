@@ -11,13 +11,19 @@
 <a class="card{{if eq $i 0}} first{{end}}" href="/players/{{$r.Player.Name}}"><span class="place">{{if eq $i 0}}1ST{{else if eq $i 1}}2ND{{else}}3RD{{end}}</span><span><span class="name">{{$r.Player.Name}}</span><span class="rate" style="display:block;margin-top:10px">{{$r.Display}}</span><span class="meta" style="display:block">{{$r.Games}} 試合 · 勝率 {{pct $r.WinRate}}</span></span></a>{{end}}{{end}}
 </div>
 <div class="wrap"><table>
-<tr><th class="n">#</th><th>プレイヤー</th><th class="n">レート</th><th class="n">試合</th><th class="n">勝</th><th class="n">勝率</th><th class="n">μ</th><th class="n">σ</th></tr>
+<tr><th class="n">#</th><th>プレイヤー</th><th class="n">レート</th><th class="n">試合</th><th class="n">勝</th><th class="n">勝率</th><th class="n">μ<a class="q" href="#rating-help" title="推定される実力（初期値 25）" onclick="document.getElementById('rating-help').open=true">?</a></th><th class="n">σ<a class="q" href="#rating-help" title="実力の見積もりの不確かさ（初期値 約 8.3、試合をするほど小さくなる）" onclick="document.getElementById('rating-help').open=true">?</a></th></tr>
 {{range $i, $r := .Leaderboard}}<tr>
 <td class="n">{{inc $i}}</td><td><a href="/players/{{$r.Player.Name}}">{{$r.Player.Name}}</a></td>
 <td class="n"><b>{{$r.Display}}</b></td><td class="n">{{$r.Games}}</td><td class="n">{{$r.Wins}}</td><td class="n">{{pct $r.WinRate}}</td>
 <td class="n muted">{{f1 $r.Rating.Mu}}</td><td class="n muted">{{f1 $r.Rating.Sigma}}</td>
 </tr>{{end}}
-</table></div>{{end}}
+</table></div>
+<details class="help" id="rating-help"><summary>？ レート・μ・σ の見方</summary>
+<dl>
+<dt>μ（ミュー）</dt><dd>推定される実力。勝つと上がり、負けると下がります。強い相手に勝つほど大きく上がります。最初は 25 です。</dd>
+<dt>σ（シグマ）</dt><dd>その μ がどれくらい当てにならないか（不確かさ）。最初は約 8.3 で、試合をするほど小さくなります。大きい人は、まだ実力がはっきりしていない人です。</dd>
+<dt>レート</dt><dd>1500 + 25 ×（μ − 3σ）。「少なくともこのくらいの実力はある」という控えめな見積もりで、ランキングはこの順です。初参加は 1500。μ が高くても試合数が少なく σ が大きいうちは低めに出て、試合を重ねて σ が小さくなるほど本来の実力（μ）どおりの値に近づきます。</dd>
+</dl></details>{{end}}
 
 <h2>最近の対戦</h2>
 <div class="wrap"><table>
