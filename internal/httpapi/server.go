@@ -104,6 +104,7 @@ func New(c *core.Core, opt Options) (*Server, error) {
 			}
 			return strconv.Itoa(d)
 		},
+		"byRank": byRank,
 		"seq": func(n int) []int {
 			s := make([]int, n)
 			for i := range s {
