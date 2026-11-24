@@ -231,7 +231,11 @@ func (w *Watcher) readTag(crops []image.Image, hashes []uint64, need int) (name 
 	// "っゆ1こ" and "つゆに、"), and a guess must not become a player. Among
 	// agreeing readings the longest wins: a sparkle crossing a glyph loses
 	// it, never adds one.
+	// A reading naming a known player beats a placeholder one: a garbled
+	// variant ("・ー", "p") looks like a default tag, and on 2026-11-24 one
+	// such variant made あへ・っく's tag a placeholder (a CPU from then on).
 	seen := map[string]int{}
+	placeholderSeen := false
 	for _, crop := range crops {
 		for _, v := range ocr.Variants(crop) {
 			clean := ocr.NormalizeName(w.recognize(v))
@@ -239,8 +243,8 @@ func (w *Watcher) readTag(crops []image.Image, hashes []uint64, need int) (name 
 				continue
 			}
 			if ocr.IsPlaceholder(clean) {
-				learnAll(PlaceholderLabel)
-				return "", false, true
+				placeholderSeen = true
+				continue
 			}
 			if m := ocr.MatchName(clean, names); m != "" {
 				learnAll(m)
@@ -248,6 +252,10 @@ func (w *Watcher) readTag(crops []image.Image, hashes []uint64, need int) (name 
 			}
 			seen[clean]++
 		}
+	}
+	if placeholderSeen {
+		learnAll(PlaceholderLabel)
+		return "", false, true
 	}
 	first := ""
 	for s, n := range seen {

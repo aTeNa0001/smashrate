@@ -110,8 +110,11 @@ func (d *Detector) Reload(c *core.Core) error {
 		if err != nil {
 			return err
 		}
-		if kind == KindScreen {
+		switch kind {
+		case KindScreen:
 			list = usableScreens(list)
+		case KindName:
+			list = uncontestedPlaceholders(list, d.cfg.NameThreshold)
 		}
 		ts[kind] = list
 	}
@@ -135,6 +138,31 @@ func usableScreens(list []core.Template) []core.Template {
 	out := list[:0:0]
 	for _, t := range list {
 		if bits.OnesCount64(t.Hash) >= minScreenBits {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+// uncontestedPlaceholders drops the placeholder name templates that lie
+// within threshold of a person's: one tag cannot be both, and the person's
+// was learned from a reading naming a known player, while a placeholder
+// can come from one garbled OCR variant. On 2026-11-24 あへ・っく's tag
+// was learned as a placeholder (distance 0) next to their own templates
+// (distance 4), and every match after it took them for a CPU.
+func uncontestedPlaceholders(list []core.Template, threshold int) []core.Template {
+	out := list[:0:0]
+	for _, t := range list {
+		contested := false
+		if t.Label == PlaceholderLabel {
+			for _, p := range list {
+				if p.Label != PlaceholderLabel && !strings.HasPrefix(p.Label, "#") && Hamming(p.Hash, t.Hash) <= threshold {
+					contested = true
+					break
+				}
+			}
+		}
+		if !contested {
 			out = append(out, t)
 		}
 	}

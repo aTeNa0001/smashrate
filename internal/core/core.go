@@ -1326,6 +1326,20 @@ func (c *Core) RelabelTemplates(kinds []string, from, to string, since time.Time
 	return int(total), nil
 }
 
+// ForgetTemplates deletes the templates learned at or after since (a
+// teach under the wrong page). It returns how many were deleted.
+func (c *Core) ForgetTemplates(since time.Time) (int, error) {
+	if since.IsZero() {
+		return 0, errors.New("forget needs a time")
+	}
+	res, err := c.db.Exec(`DELETE FROM vision_templates WHERE created_at >= ?`, since.UTC().Format(time.RFC3339))
+	if err != nil {
+		return 0, err
+	}
+	n, _ := res.RowsAffected()
+	return int(n), nil
+}
+
 // RemovePlayer deletes a player who has no matches (a name created from a
 // misread tag) together with the name-tag templates learned for them.
 func (c *Core) RemovePlayer(name string) error {

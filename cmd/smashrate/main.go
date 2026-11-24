@@ -108,7 +108,15 @@ func main() {
 	case "doctor":
 		err = doctor(*cfgPath, cfg, c)
 	case "record":
-		err = record(c, strings.Join(args, " "))
+		// record [-at RFC3339] <placements>: -at for a match the capture missed
+		var at time.Time
+		if len(args) >= 2 && args[0] == "-at" {
+			if at, err = time.Parse(time.RFC3339, args[1]); err != nil {
+				break
+			}
+			args = args[2:]
+		}
+		err = record(c, at, strings.Join(args, " "))
 	case "rank":
 		err = rank(c, strings.Join(args, " "))
 	case "stats":
@@ -331,12 +339,12 @@ func listenRetry(ctx context.Context, addr string, wait time.Duration) (net.List
 	}
 }
 
-func record(c *core.Core, text string) error {
+func record(c *core.Core, at time.Time, text string) error {
 	es, err := parse.Match(text, nil)
 	if err != nil {
 		return err
 	}
-	m, err := c.RecordMatch(core.MatchInput{Source: "cli", Entries: es})
+	m, err := c.RecordMatch(core.MatchInput{PlayedAt: at, Source: "cli", Entries: es})
 	if err != nil {
 		return err
 	}
@@ -632,6 +640,18 @@ func visionCmd(cfg config.Config, c *core.Core, args []string) error {
 			return err
 		}
 		fmt.Println("learned templates from", *imagePath, "(page", *page+")")
+		return nil
+	case "forget":
+		// undo a teach: delete every template learned at or after -since
+		t, err := time.Parse(time.RFC3339, *since)
+		if err != nil {
+			return errors.New("usage: vision forget -since RFC3339")
+		}
+		n, err := c.ForgetTemplates(t)
+		if err != nil {
+			return err
+		}
+		fmt.Printf("forgot %d templates learned since %s\n", n, t.Format(time.RFC3339))
 		return nil
 	case "relabel":
 		// fix a page taught under the wrong label (screen and band templates)
