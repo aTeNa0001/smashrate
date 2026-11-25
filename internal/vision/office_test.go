@@ -124,6 +124,8 @@ func TestThreePlayerCardPageIsRead(t *testing.T) {
 // is dropped.
 func TestOneMatchReadAgainIsOneRecord(t *testing.T) {
 	c, w, f1, _ := setupBurst(t, 0)
+	clock := time.Date(2026, 11, 23, 23, 21, 0, 0, time.UTC)
+	w.now = func() time.Time { return clock }
 	layout, _ := w.cfg.Layout(2, "")
 	read := func(second SlotReading) {
 		w.handle(f1, nil, &Reading{Players: 2, Page: PageResults, Layout: layout, Slots: []SlotReading{
@@ -144,11 +146,32 @@ func TestOneMatchReadAgainIsOneRecord(t *testing.T) {
 	if !ms[0].Rated {
 		t.Error("the corrected match is not rated")
 	}
-	// another match, with other placements, is recorded
+	// other placements for the same people with no match played since: the
+	// same screen read better (an inferred placement read directly), the
+	// record is corrected
+	flipped := &Reading{Players: 2, Page: PageResults, Layout: layout, Slots: []SlotReading{
+		{Port: 1, Rank: 1, Name: "Taro", Char: "mario"}, {Port: 2, Rank: 2, Name: "Hanako", Char: "link"}}}
+	w.handle(f1, nil, flipped)
+	ms, _ = c.Matches(10, 0)
+	if len(ms) != 1 {
+		t.Fatalf("%d matches after re-reading the placements, want 1", len(ms))
+	}
+	for _, e := range ms[0].Entries {
+		if e.Port == 1 && e.Rank != 1 {
+			t.Errorf("P1 placed %d after the correction, want 1", e.Rank)
+		}
+	}
+	// a match played, then another result: a new record
+	for i := 0; i < 40; i++ {
+		clock = clock.Add(time.Second)
+		img := image.NewRGBA(image.Rect(0, 0, 640, 360))
+		paint(img, img.Bounds(), int64(2000+i))
+		w.Process(img)
+	}
 	w.handle(f1, nil, &Reading{Players: 2, Page: PageResults, Layout: layout, Slots: []SlotReading{
-		{Port: 1, Rank: 1, Name: "Taro", Char: "mario"}, {Port: 2, Rank: 2, Name: "Hanako", Char: "link"}}})
+		{Port: 1, Rank: 2, Name: "Taro", Char: "mario"}, {Port: 2, Rank: 1, Name: "Hanako", Char: "link"}}})
 	if ms, _ := c.Matches(10, 0); len(ms) != 2 {
-		t.Errorf("%d matches after a different result, want 2", len(ms))
+		t.Errorf("%d matches after another match, want 2", len(ms))
 	}
 }
 
@@ -222,5 +245,28 @@ func TestAReadingWithoutPlacementsCreatesNobody(t *testing.T) {
 	}
 	if ms, _ := c.Matches(10, 0); len(ms) != 0 {
 		t.Errorf("recorded: %+v", ms)
+	}
+}
+
+// A re-read whose placement was guessed from the others (one column unread)
+// does not overwrite placements read directly: with a tie the guess is
+// wrong.
+func TestAGuessedPlacementDoesNotOverwriteARecord(t *testing.T) {
+	c, w, f1, _ := setupBurst(t, 0)
+	clock := time.Date(2026, 11, 25, 17, 31, 0, 0, time.UTC)
+	w.now = func() time.Time { return clock }
+	layout, _ := w.cfg.Layout(2, "")
+	w.handle(f1, nil, &Reading{Players: 2, Page: PageResults, Layout: layout, Slots: []SlotReading{
+		{Port: 1, Rank: 1, Name: "Taro", Char: "mario"}, {Port: 2, Rank: 2, Name: "Hanako", Char: "link"}}})
+	w.handle(f1, nil, &Reading{Players: 2, Page: PageResults, Layout: layout, Slots: []SlotReading{
+		{Port: 1, Rank: 2, Name: "Taro", Char: "mario"}, {Port: 2, Rank: 1, Inferred: true, Name: "Hanako", Char: "link"}}})
+	ms, _ := c.Matches(10, 0)
+	if len(ms) != 1 {
+		t.Fatalf("%d matches, want 1", len(ms))
+	}
+	for _, e := range ms[0].Entries {
+		if e.Port == 1 && e.Rank != 1 {
+			t.Errorf("P1 placed %d, want 1 as read", e.Rank)
+		}
 	}
 }

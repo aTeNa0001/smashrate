@@ -7,6 +7,7 @@ import (
 	"image"
 	"io"
 	"log"
+	"maps"
 	"os"
 	"path/filepath"
 	"sort"
@@ -88,6 +89,10 @@ type Watcher struct {
 	now        func() time.Time // tests
 	// the picture inside the console's border (capture goroutine only)
 	area areaTracker
+	// the latest frames of the character select screen (see roster.go;
+	// capture goroutine only)
+	selFrames                 []image.Image
+	selAt, selAdded, selCheck time.Time
 }
 
 // burst is one appearance of the results screen: every reading made while
@@ -207,6 +212,12 @@ func (w *Watcher) learn(kind, label string, hash uint64) {
 // next appearance is matched without OCR. placeholder is true for default
 // labels (プレイヤー1, コンピューター2, P1, CPU), which are remembered too.
 func (w *Watcher) readTag(crops []image.Image, hashes []uint64, need int) (name string, created, placeholder bool) {
+	return w.readTagAs(KindName, crops, hashes, need)
+}
+
+// readTagAs is readTag learning the hashes as templates of kind (the
+// select screen's name boxes have their own).
+func (w *Watcher) readTagAs(kind string, crops []image.Image, hashes []uint64, need int) (name string, created, placeholder bool) {
 	if w.ocr == nil || len(crops) == 0 {
 		return "", false, false
 	}
@@ -215,7 +226,7 @@ func (w *Watcher) readTag(crops []image.Image, hashes []uint64, need int) (name 
 	// sparkles cross the text on some frames and shift its hash
 	learnAll := func(label string) {
 		for _, h := range hashes {
-			w.learn(KindName, label, h)
+			w.learn(kind, label, h)
 		}
 	}
 	players, _ := w.core.Players()
@@ -622,6 +633,7 @@ func (w *Watcher) Process(img image.Image) {
 	reading, ok := w.det.Detect(img)
 	if !ok {
 		w.notePlay(h, now)
+		w.noteSelect(img, now)
 		// the screen is gone: record what was collected, unless it was seen
 		// a moment ago (one unrecognised frame does not end an appearance)
 		if b := w.burst; b == nil || now.Sub(b.last) >= goneGrace {
@@ -701,9 +713,6 @@ func (w *Watcher) record(b *burst) {
 	merged, best := mergeBurst(b)
 	dir := w.burstDir(b)
 	if best == nil {
-		if len(b.order) > 0 {
-			burstLogDir(dir, "vote: only the ready page was seen; no names to record")
-		}
 		return
 	}
 	need := w.cfg.StableFrames
@@ -717,7 +726,7 @@ func (w *Watcher) record(b *burst) {
 		burstLogDir(dir, vote)
 		return
 	}
-	job := &recordJob{dir: dir, img: best.img, samples: append([]image.Image(nil), best.samples...), merged: merged, vote: vote, start: b.start}
+	job := &recordJob{dir: dir, img: best.img, samples: append([]image.Image(nil), best.samples...), merged: merged, vote: vote, start: b.start, sel: w.selectFrames(b.start)}
 	if !w.async {
 		w.runRecord(job)
 		return
@@ -743,12 +752,13 @@ type recordJob struct {
 	samples []image.Image
 	merged  *Reading
 	vote    string
-	start   time.Time // when the results screen appeared
+	start   time.Time     // when the results screen appeared
+	sel     []image.Image // the select screen before the match (see roster.go)
 }
 
 func (w *Watcher) runRecord(j *recordJob) {
 	w.kitStart = j.start
-	w.handle(j.img, j.samples, j.merged)
+	w.handleWith(j.img, j.samples, j.merged, j.sel)
 	w.mu.Lock()
 	last := w.stats.LastMessage
 	w.mu.Unlock()
@@ -792,23 +802,35 @@ func (w *Watcher) notePlay(h uint64, now time.Time) {
 // match was recorded three times, with one, two and three people in it.
 // better is true when this reading names more people than the recorded
 // one; the record is then corrected rather than kept.
-func (w *Watcher) sameMatch(in core.MatchInput) (id int64, better bool) {
+func (w *Watcher) sameMatch(in core.MatchInput) (id int64, better, reread bool) {
 	key, people := placementKey(in)
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if w.lastMatch == 0 || key != w.lastSeen || (!w.now().Before(w.cooldown) && w.played >= playedEnough) {
-		return 0, false
+	if w.lastMatch == 0 || (!w.now().Before(w.cooldown) && w.played >= playedEnough) {
+		return 0, false, false
+	}
+	if key != w.lastSeen {
+		// Other placements, but the very same people on the very same ports
+		// and no match played since: the same screen read again, better
+		// (2026-11-25, seven players with two tied 6th: one column unread on
+		// the first frames, its placement inferred as 7th, read as 6th a
+		// moment later, and recorded twice). The later reading replaces it.
+		if w.played < playedEnough && len(people) >= 2 && len(people) == len(in.Entries) && maps.Equal(people, w.lastPeople) {
+			w.lastSeen = key
+			return w.lastMatch, true, true
+		}
+		return 0, false, false
 	}
 	for port, name := range people {
 		if was, ok := w.lastPeople[port]; ok && was != name {
-			return 0, false // other people: another match
+			return 0, false, false // other people: another match
 		}
 	}
 	if len(people) > len(w.lastPeople) {
 		w.lastPeople = people
-		return w.lastMatch, true
+		return w.lastMatch, true, false
 	}
-	return w.lastMatch, false
+	return w.lastMatch, false, false
 }
 
 // recorded remembers the match just recorded for sameMatch.
@@ -847,6 +869,14 @@ func (w *Watcher) frameRate() float64 {
 }
 
 func (w *Watcher) handle(img image.Image, samples []image.Image, r *Reading) {
+	w.handleWith(img, samples, r, nil)
+}
+
+// handleWith is handle with the select screen seen before the match (nil
+// when none was): its roster names every port of a vote from the ready
+// page alone, and fills the names and characters the results screen left
+// unread.
+func (w *Watcher) handleWith(img image.Image, samples []image.Image, r *Reading, sel []image.Image) {
 	// Placements first: a reading that cannot be recorded must not OCR
 	// tags and register people (2026-11-22: a 3-player screen read as a
 	// 2-player one, no placement on it, still created a player "ー3P骭").
@@ -866,7 +896,31 @@ func (w *Watcher) handle(img image.Image, samples []image.Image, r *Reading) {
 		return
 	}
 	if read < len(r.Slots) {
+		if r.Page == PageReady {
+			// a ready page caught before every panel flipped: the next
+			// appearance reads the rest; nothing to tell anyone yet
+			log.Printf("vision: %d-player ready page with %d of %d placements; not recorded", r.Players, read, len(r.Slots))
+			return
+		}
 		w.note("順位が読めなかったため記録していません。手動で `record` してください。")
+		return
+	}
+	// the roster, read only when a name is missing (it may OCR)
+	var roster []RosterEntry
+	needRoster := r.Page == PageReady
+	for _, s := range r.Slots {
+		if s.Name == "" && !s.Placeholder {
+			needRoster = true
+		}
+	}
+	if needRoster && len(sel) > 0 {
+		if roster = w.readRoster(sel); len(roster) != len(r.Slots) {
+			log.Printf("vision: the select screen showed %d players, the results %d: roster not used", len(roster), len(r.Slots))
+			roster = nil
+		}
+	}
+	if r.Page == PageReady && roster == nil {
+		w.note(fmt.Sprintf("試合の順位（%d 人）は読めましたが、リザルト画面が飛ばされ、試合前のキャラ選択画面も読めなかったため、誰が何Pか分からず記録していません。手動で `record` してください。", len(r.Slots)))
 		return
 	}
 	w.keepFrame(img)
@@ -875,11 +929,30 @@ func (w *Watcher) handle(img image.Image, samples []image.Image, r *Reading) {
 	in.Source = "vision"
 	var unknown []string
 	var unidentified, placeholders []int
+	guessed := false // a placement inferred, not read
+	for _, s := range r.Slots {
+		guessed = guessed || s.Inferred
+	}
 	var newcomers []string
 	b := img.Bounds()
 	for i, s := range r.Slots {
 		if i >= len(layout.Slots) {
 			break
+		}
+		if r.Page == PageReady {
+			// no tags on this page: who is who comes from the select screen
+			e := roster[i]
+			name, cpu := e.Name, e.CPU
+			switch {
+			case cpu:
+				placeholders = append(placeholders, s.Port)
+				name = core.CPUName
+			case name == "":
+				unidentified = append(unidentified, s.Port)
+				continue
+			}
+			in.Entries = append(in.Entries, core.EntryInput{Player: name, Port: s.Port, Team: s.Port, Rank: s.Rank, Character: e.Char, CPU: cpu})
+			continue
 		}
 		// Regions as the detector used them (shifted for the winner's panel).
 		nameRect, charRect := Rect(b, s.NameRegion), Rect(b, s.CharRegion)
@@ -914,6 +987,10 @@ func (w *Watcher) handle(img image.Image, samples []image.Image, r *Reading) {
 					break
 				}
 			}
+		}
+		if name == "" && !placeholder && roster != nil {
+			// unread here, but the select screen named this port
+			name, placeholder = roster[i].Name, roster[i].CPU
 		}
 		if s.NameWeak && name != "" && !placeholder {
 			// one frame's vote: if OCR of the settled tag names someone
@@ -953,6 +1030,9 @@ func (w *Watcher) handle(img image.Image, samples []image.Image, r *Reading) {
 		// Character: learned hash, else OCR of the caption (self-learning),
 		// else a crop for manual labelling.
 		char := s.Char
+		if char == "" && roster != nil {
+			char = roster[i].Char
+		}
 		if char == "" {
 			char = w.readChar(Crop(img, charRect), s.CharHash)
 		}
@@ -1031,7 +1111,13 @@ func (w *Watcher) handle(img image.Image, samples []image.Image, r *Reading) {
 		msg = append(msg, "未知の画像があります。`learn <画像ID> <ラベル>` で教えてください:\n  "+strings.Join(unknown, "\n  "))
 	}
 	if len(unidentified) == 0 && complete {
-		id, better := w.sameMatch(in)
+		id, better, reread := w.sameMatch(in)
+		if reread && guessed {
+			// a placement guessed from the others must not overwrite ones
+			// read directly (a tie makes the guess wrong)
+			log.Printf("vision: #%d read again with a guessed placement; kept as recorded", id)
+			return
+		}
 		if id != 0 && !better {
 			log.Printf("vision: the results screen of #%d again, no match played since; not recorded", id)
 			return
@@ -1043,7 +1129,7 @@ func (w *Watcher) handle(img image.Image, samples []image.Image, r *Reading) {
 				m, err = w.core.MatchByID(id)
 			}
 			if err == nil {
-				msg = append(msg, fmt.Sprintf("同じ試合を読み直して名前が増えたので #%d を更新しました。", id))
+				msg = append(msg, fmt.Sprintf("同じ試合を読み直したので #%d を更新しました。", id))
 			}
 		} else if m, err = w.core.RecordMatch(in); err == nil {
 			w.recorded(in, m.ID)

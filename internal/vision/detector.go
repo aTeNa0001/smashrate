@@ -105,7 +105,7 @@ func NewDetector(cfg config.VisionConfig, c *core.Core) (*Detector, error) {
 // Reload re-reads templates.
 func (d *Detector) Reload(c *core.Core) error {
 	ts := map[string][]core.Template{}
-	for _, kind := range []string{KindScreen, KindBand, KindChar, KindRank, KindName} {
+	for _, kind := range []string{KindScreen, KindBand, KindChar, KindRank, KindName, KindRosterName} {
 		list, err := c.Templates(kind)
 		if err != nil {
 			return err
@@ -113,7 +113,7 @@ func (d *Detector) Reload(c *core.Core) error {
 		switch kind {
 		case KindScreen:
 			list = usableScreens(list)
-		case KindName:
+		case KindName, KindRosterName:
 			list = uncontestedPlaceholders(list, d.cfg.NameThreshold)
 		}
 		ts[kind] = list
@@ -347,6 +347,9 @@ func (d *Detector) Detect(img image.Image) (*Reading, bool) {
 				sr.CharDist = dist
 			}
 		}
+		return r, true
+	}
+	if r, ok := d.detectReadyColumns(img); ok {
 		return r, true
 	}
 	return d.detectCards(img)

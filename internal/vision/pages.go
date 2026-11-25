@@ -229,6 +229,17 @@ func mergeBurst(b *burst) (merged *Reading, identity *burstEntry) {
 			identity = e
 		}
 	}
+	readyOnly := identity == nil
+	if readyOnly {
+		// only the ready page was seen: the placements are all there is, and
+		// the names come from the select screen (see roster.go); the most
+		// frequent reading decides the player count
+		for _, k := range b.order {
+			if e := b.readings[k]; identity == nil || e.count > identity.count {
+				identity = e
+			}
+		}
+	}
 	if identity == nil {
 		return nil, nil
 	}
@@ -294,6 +305,9 @@ func mergeBurst(b *burst) (merged *Reading, identity *burstEntry) {
 		}
 	}
 	m.Page = PageResults
+	if readyOnly {
+		m.Page = PageReady
+	}
 	fillMissingRank(&m)
 	for i := range m.Slots {
 		m.Slots[i].Winner = m.Slots[i].Rank == 1

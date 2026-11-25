@@ -17,6 +17,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"syscall"
@@ -791,6 +792,54 @@ func visionCmd(cfg config.Config, c *core.Core, args []string) error {
 				fmt.Println()
 			}
 		}
+		return nil
+	case "roster":
+		// what the character select screen in these frames says (OCR, and
+		// it learns the boxes like the watcher does)
+		var frames []image.Image
+		for _, f := range fs.Args() {
+			img, err := vision.OpenFiles(f).Next()
+			if err != nil {
+				return err
+			}
+			frames = append(frames, vision.Normalize(img))
+		}
+		w, err := vision.NewWatcher(cfg.Vision, c, cfg.Server.DataDir, nil)
+		if err != nil {
+			return err
+		}
+		for _, e := range w.ReadRoster(frames) {
+			fmt.Printf("%dP name=%q cpu=%v char=%q\n", e.Port, e.Name, e.CPU, e.Char)
+		}
+		return nil
+	case "simulate":
+		// feed saved frames named <yyyymmdd-hhmmss[.mmm]>.jpg (data/ring) to a
+		// watcher at their own times: what would have been recorded. It
+		// records into the configured database: point -config at a copy.
+		files, _ := filepath.Glob(filepath.Join(fs.Arg(0), "*.jpg"))
+		sort.Strings(files)
+		w, err := vision.NewWatcher(cfg.Vision, c, cfg.Server.DataDir, nil)
+		if err != nil {
+			return err
+		}
+		var at time.Time
+		w.SetClock(func() time.Time { return at })
+		for _, f := range files {
+			base := strings.TrimSuffix(filepath.Base(f), ".jpg")
+			t, err := time.ParseInLocation("20060102-150405", base[:min(15, len(base))], time.Local)
+			if err != nil {
+				continue
+			}
+			img, err := vision.OpenFiles(f).Next()
+			if err != nil {
+				return err
+			}
+			at = t
+			w.Process(img)
+		}
+		at = at.Add(time.Minute)
+		w.Flush()
+		w.Drain()
 		return nil
 	case "watch":
 		w, err := vision.NewWatcher(cfg.Vision, c, cfg.Server.DataDir, nil)

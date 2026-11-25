@@ -165,6 +165,7 @@ func TestTeachDetectAndRecord(t *testing.T) {
 	// a frame with a known rank but unknown character: match recorded without
 	// the character, crop stashed, learnable afterwards.
 	f2 := frame(cfg, 2, []int64{31, 12}, []int64{22, 21}, 41, 42) // P2 wins, P1 plays unknown char
+	w.lastMatch = 0                                               // another match (no gameplay is fed here)
 	w.Process(f2)
 	w.Process(f2)
 	w.Flush()
@@ -424,7 +425,7 @@ func TestOCRLearnsCharactersRanksAndSkipsCPUs(t *testing.T) {
 	}
 	calls := fake.calls
 	// everything is now learned: the same screen needs no OCR at all
-	w.lastSeen = ""
+	w.lastMatch = 0
 	feed(w, f1)
 	if fake.calls != calls {
 		t.Fatalf("expected no further OCR, got %d more calls", fake.calls-calls)
@@ -439,7 +440,7 @@ func TestOCRLearnsCharactersRanksAndSkipsCPUs(t *testing.T) {
 	fake.byHash[hashOf(f2, layout.Slots[1].Name)] = "コ ン ピ ュ ー タ ー 2"
 	var msgs []string
 	w.notify = func(s string) { msgs = append(msgs, s) }
-	w.lastSeen = "" // another match, not the last one read again (same placements)
+	w.lastMatch = 0 // another match, not the last one read again (same placements)
 	feed(w, f2)
 	if ms, _ = newestFirst(c); len(ms) != 3 || ms[0].Rated {
 		t.Fatalf("match with a CPU must be recorded unrated: %+v", ms)
@@ -449,7 +450,7 @@ func TestOCRLearnsCharactersRanksAndSkipsCPUs(t *testing.T) {
 	}
 	// and the CPU tag is remembered as a placeholder: no OCR next time
 	calls = fake.calls
-	w.lastSeen = ""
+	w.lastMatch = 0
 	feed(w, f2)
 	if fake.calls != calls {
 		t.Fatal("placeholder tag should be matched by hash, not OCR'd again")
@@ -504,7 +505,9 @@ func TestTeamBattleResultsScreen(t *testing.T) {
 		t.Fatalf("winners = %v", w)
 	}
 
-	// distinct placements on the same screen: a free-for-all
+	// distinct placements on the same screen: a free-for-all (another
+	// match, not the team battle read again)
+	w.lastMatch = 0
 	feed(w, ff)
 	ms, _ = newestFirst(c)
 	if len(ms) != 2 || ms[0].Mode != core.ModeFFA {
@@ -514,7 +517,7 @@ func TestTeamBattleResultsScreen(t *testing.T) {
 	// everyone tied: nothing to rate, nothing recorded
 	var msgs []string
 	w.notify = func(s string) { msgs = append(msgs, s) }
-	w.lastSeen = ""
+	w.lastMatch = 0
 	all := frameMode(cfg, 4, "", []int64{11, 12, 13, 14}, []int64{21, 21, 21, 21}, 41, 42, 43, 44)
 	feed(w, all)
 	if ms, _ = newestFirst(c); len(ms) != 2 || len(msgs) != 1 || !strings.Contains(msgs[0], "全員が同順位") {

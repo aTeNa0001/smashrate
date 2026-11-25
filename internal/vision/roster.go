@@ -1,0 +1,431 @@
+package vision
+
+import (
+	"image"
+	"log"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/aTeNa0001/smashrate/internal/characters"
+	"github.com/aTeNa0001/smashrate/internal/ocr"
+)
+
+// The roster is who plays which port, read from the character select
+// screen before the match. Six or more people mash through the results
+// screen (2026-11-25: of four 6-7 player matches, two showed only the
+// READY FOR THE NEXT BATTLE page and two a results screen whose panels were
+// each on a different page), so the names cannot come from it; the ready
+// page still shows every port's placement for seconds. The select screen
+// shows, per port from the left, the fighter's name in katakana over the
+// portrait and the player's name tag in a pale box with a black outline.
+
+// KindRosterName is the template kind of the select screen's name boxes,
+// kept apart from the results screen's tags (another crop, another look).
+const KindRosterName = "roster-name"
+
+// RosterEntry is one port of the select screen.
+type RosterEntry struct {
+	Port int
+	Name string // "" when unread
+	CPU  bool   // a default tag (CPU, プレイヤー3): not a person
+	Char string // character key, "" when unread (a Mii shows its own name)
+}
+
+// selectBanner is the yellow mode banner (通常戦) at the top of the select
+// screen.
+func selectBanner(img image.Image) bool {
+	b := img.Bounds()
+	w, h := b.Dx(), b.Dy()
+	n, yellow := 0, 0
+	for gy := 0; gy < 4; gy++ {
+		y := b.Min.Y + h*(20+gy*13)/1000
+		for gx := 0; gx < 24; gx++ {
+			x := b.Min.X + w*(200+gx*12)/1000
+			n++
+			r, g, bl := rgbAt(img, x, y)
+			if r > 190 && g > 170 && bl < 110 {
+				yellow++
+			}
+		}
+	}
+	return yellow*10 >= n*6
+}
+
+// nameBoxes finds the select screen's name boxes, left to right (port 1
+// first): pale boxes outlined in black, all of one width and evenly
+// spaced. A box partly hidden under a cursor (they are often left there
+// when the match starts) is placed from its neighbours' spacing when some
+// of its outline shows. It returns nil unless two to eight boxes are found.
+func nameBoxes(img image.Image) []image.Rectangle {
+	boxes, _ := findNameBoxes(img)
+	return boxes
+}
+
+// findNameBoxes is nameBoxes, also telling which boxes were placed from
+// the spacing (partly hidden: their text is not to be read).
+func findNameBoxes(img image.Image) (boxes []image.Rectangle, hidden []bool) {
+	b := img.Bounds()
+	w, h := b.Dx(), b.Dy()
+	at := func(f float64) int { return b.Min.Y + int(f*float64(h)) }
+	light := func(x, y int) bool { return luma(img, x, y) > 165 }
+	darkIn := func(x int, from, to float64) (int, bool) {
+		for y := at(from); y <= at(to); y++ {
+			if luma(img, x, y) < 45 {
+				return y, true
+			}
+		}
+		return 0, false
+	}
+	// outlined: the box's black top and bottom edges at this column
+	outlined := make([]bool, w)
+	type run struct{ x0, x1, top, bottom int }
+	var runs []run
+	cur := run{x0: -1}
+	for i := 0; i <= w; i++ {
+		x := b.Min.X + i
+		ok := false
+		var top, bottom int
+		if i < w {
+			var okT, okB bool
+			top, okT = darkIn(x, 0.860, 0.882)
+			bottom, okB = darkIn(x, 0.920, 0.936)
+			outlined[i] = okT && okB
+			// pale above or below the text (a glyph may cross one of the rows)
+			ok = outlined[i] && (light(x, at(0.884)) || light(x, at(0.918)))
+		}
+		switch {
+		case ok && cur.x0 < 0:
+			cur = run{x0: i, x1: i + 1, top: top, bottom: bottom}
+		case ok && i-cur.x1 <= w/150: // a glyph touching a row: same box
+			cur.x1 = i + 1
+		case !ok && cur.x0 >= 0 && i-cur.x1 > w/150:
+			runs = append(runs, cur)
+			cur = run{x0: -1}
+		}
+	}
+	if cur.x0 >= 0 {
+		runs = append(runs, cur)
+	}
+	var long []run
+	for _, r := range runs {
+		if r.x1-r.x0 >= w*7/100 {
+			long = append(long, r)
+		}
+	}
+	if len(long) < 2 {
+		return nil, nil
+	}
+	widths := make([]int, len(long))
+	for i, r := range long {
+		widths[i] = r.x1 - r.x0
+	}
+	sort.Ints(widths)
+	bw := widths[len(widths)/2]
+	var full []run // whole boxes; shorter runs are boxes under a cursor
+	for _, r := range long {
+		if d := r.x1 - r.x0 - bw; d*5 <= bw && -d*5 <= bw {
+			full = append(full, r)
+		}
+	}
+	if len(full) < 2 {
+		return nil, nil
+	}
+	pitch := w
+	for i := 1; i < len(full); i++ {
+		pitch = min(pitch, full[i].x0-full[i-1].x0)
+	}
+	if pitch < bw {
+		return nil, nil // overlapping "boxes": not the select screen
+	}
+	ref := full[0]
+	shows := func(x0 int) bool { // enough of a box's outline at x0
+		if x0 < 0 || x0+bw > w*96/100 {
+			return false
+		}
+		n := 0
+		for i := x0; i < x0+bw; i++ {
+			if outlined[i] {
+				n++
+			}
+		}
+		return n*4 >= bw
+	}
+	for x0 := ref.x0 - pitch*((ref.x0)/pitch); x0+bw <= w; x0 += pitch {
+		var found *run
+		for k := range full {
+			if d := full[k].x0 - x0; d*6 < pitch && -d*6 < pitch {
+				found = &full[k]
+			}
+		}
+		switch {
+		case found != nil:
+			x0 = found.x0 // the next one is a pitch from here: no drift
+			boxes = append(boxes, image.Rect(b.Min.X+found.x0, found.top, b.Min.X+found.x1, found.bottom))
+			hidden = append(hidden, false)
+		case shows(x0):
+			boxes = append(boxes, image.Rect(b.Min.X+x0, ref.top, b.Min.X+x0+bw, ref.bottom))
+			hidden = append(hidden, true)
+		case len(boxes) > 0 && x0 < full[len(full)-1].x0:
+			return nil, nil // a hole between boxes: not evenly spaced boxes
+		}
+	}
+	if len(boxes) < 2 || len(boxes) > 8 {
+		return nil, nil
+	}
+	return boxes, hidden
+}
+
+// IsCharacterSelect reports whether img is the character select screen
+// with at least two players' boxes visible.
+func IsCharacterSelect(img image.Image) bool {
+	return selectBanner(img) && nameBoxes(img) != nil
+}
+
+// nameCrop is the inside of a name box.
+func nameCrop(box image.Rectangle) image.Rectangle {
+	m := max(3, box.Dy()/10)
+	return image.Rect(box.Min.X+m, box.Min.Y+m, box.Max.X-m, box.Max.Y-m)
+}
+
+// fighterCrop is where the fighter's name sits above a name box: white
+// katakana outlined in black over the portrait, right-aligned, sometimes
+// wider than the box.
+func fighterCrop(img image.Image, box image.Rectangle) image.Rectangle {
+	b := img.Bounds()
+	bw := box.Dx()
+	r := image.Rect(box.Min.X-bw/10, b.Min.Y+b.Dy()*800/1000, box.Max.X+bw/5, box.Min.Y-2)
+	return r.Intersect(b)
+}
+
+// resolveFighter turns an OCR'd fighter name into a character key: the
+// exact Japanese name, else the one name a single character away (OCR
+// drops or swaps a kana), else "" (a Mii shows its own name).
+func resolveFighter(text string) string {
+	n := ocr.NormalizeName(text)
+	if n == "" {
+		return ""
+	}
+	if c, ok := characters.ResolveExact(n); ok {
+		return c.Key
+	}
+	best, bestD, ties := "", 99, 0
+	for _, c := range characters.All {
+		d := ocr.Levenshtein(n, ocr.NormalizeName(c.NameJA))
+		switch {
+		case d < bestD:
+			best, bestD, ties = c.Key, d, 1
+		case d == bestD:
+			ties++
+		}
+	}
+	limit := 1
+	if len([]rune(n)) >= 6 {
+		limit = 2
+	}
+	if bestD <= limit && ties == 1 {
+		return best
+	}
+	return ""
+}
+
+// readRoster reads the select screen from the latest frames that show it
+// (newest last): the box count most of them agree on is the player count,
+// and each port's name and fighter come from the frames with that count,
+// the newest first (people change their minds until the match starts). A
+// box half under a cursor is not read on that frame (2026-11-25: けんちゃな
+// read as "けん" twice there, and registered). Runs on the record worker:
+// it may OCR.
+func (w *Watcher) readRoster(frames []image.Image) []RosterEntry {
+	type seen struct {
+		img    image.Image
+		boxes  []image.Rectangle
+		hidden []bool
+	}
+	byCount := map[int][]seen{}
+	for k := len(frames) - 1; k >= 0; k-- {
+		if bx, hid := findNameBoxes(frames[k]); bx != nil {
+			byCount[len(bx)] = append(byCount[len(bx)], seen{frames[k], bx, hid})
+		}
+	}
+	n, most := 0, 0
+	for k, v := range byCount {
+		if len(v) > most || (len(v) == most && k > n) {
+			n, most = k, len(v)
+		}
+	}
+	if n == 0 {
+		return nil
+	}
+	out := make([]RosterEntry, n)
+	for i := 0; i < n; i++ {
+		var crops, hiddenCrops, chars []image.Image
+		var hashes []uint64
+		for _, s := range byCount[n] {
+			box := s.boxes[i]
+			chars = append(chars, Crop(s.img, fighterCrop(s.img, box)))
+			if s.hidden[i] {
+				hiddenCrops = append(hiddenCrops, Crop(s.img, nameCrop(box)))
+				continue
+			}
+			crops = append(crops, Crop(s.img, nameCrop(box)))
+			hashes = append(hashes, TagHash(s.img, nameCrop(box)))
+		}
+		e := RosterEntry{Port: i + 1}
+		switch {
+		case len(crops) > 0:
+			e.Name, e.CPU = w.rosterName(crops, hashes)
+		default:
+			// under a cursor on every frame (2026-11-25: 6P all through two
+			// matches): what shows of it may name a known player, never a
+			// new one
+			e.Name = w.knownNameIn(hiddenCrops)
+		}
+		e.Char = w.rosterFighter(chars)
+		out[i] = e
+	}
+	return out
+}
+
+// rosterName resolves a name box (crops newest first): a learned box
+// first, else OCR (a known player, a default tag, or a new player when two
+// readings agree).
+func (w *Watcher) rosterName(crops []image.Image, hashes []uint64) (name string, cpu bool) {
+	for _, h := range hashes {
+		if lbl, _, ok := w.det.classify(KindRosterName, h, w.cfg.NameThreshold); ok {
+			if strings.HasPrefix(lbl, "#") {
+				return "", true
+			}
+			return lbl, false
+		}
+	}
+	name, created, placeholder := w.readTagAs(KindRosterName, crops, hashes, 2)
+	if created {
+		log.Printf("vision: select screen: new player %q", name)
+	}
+	return name, placeholder
+}
+
+// rosterFighter reads the fighter's name over the portrait (crops newest
+// first): the newest frame's reading that names a fighter.
+func (w *Watcher) rosterFighter(crops []image.Image) string {
+	if w.ocr == nil {
+		return ""
+	}
+	for _, c := range crops {
+		for _, v := range ocr.Variants(c) {
+			if k := resolveFighter(w.recognize(v)); k != "" {
+				return k
+			}
+		}
+	}
+	return ""
+}
+
+// rosterSamples is how many select-screen frames are kept for the roster,
+// and rosterGap how far apart: the last moments before the match, when the
+// cursors have moved off the boxes.
+const (
+	rosterSamples = 4
+	rosterGap     = 700 * time.Millisecond
+	// a select screen seen again after this long is a new one
+	rosterNew = 20 * time.Second
+	// the select screen is looked for this often (the check is cheap but
+	// not free)
+	rosterCheck = 250 * time.Millisecond
+)
+
+// noteSelect keeps the latest frames of the character select screen.
+// Capture goroutine only.
+func (w *Watcher) noteSelect(img image.Image, now time.Time) {
+	if now.Sub(w.selCheck) < rosterCheck {
+		return
+	}
+	w.selCheck = now
+	if !IsCharacterSelect(img) {
+		return
+	}
+	if now.Sub(w.selAt) > rosterNew {
+		w.selFrames = nil
+	}
+	w.selAt = now
+	if len(w.selFrames) > 0 && now.Sub(w.selAdded) < rosterGap {
+		w.selFrames[len(w.selFrames)-1] = img // the newest stays the newest
+		return
+	}
+	w.selFrames = append(w.selFrames, img)
+	if len(w.selFrames) > rosterSamples {
+		w.selFrames = w.selFrames[1:]
+	}
+	w.selAdded = now
+}
+
+// rosterMaxAge is how long before the results the select screen may have
+// been seen to count for this match: a long stock match plus the screens
+// around it.
+const rosterMaxAge = 20 * time.Minute
+
+// selectFrames is a copy of the select screen's latest frames when they
+// were seen before start and recently enough to be this match's, else nil.
+// Capture goroutine only.
+func (w *Watcher) selectFrames(start time.Time) []image.Image {
+	if len(w.selFrames) == 0 || w.selAt.After(start) || start.Sub(w.selAt) > rosterMaxAge {
+		return nil
+	}
+	return append([]image.Image(nil), w.selFrames...)
+}
+
+// ReadRoster reads the select screen in frames (the `vision roster` command).
+func (w *Watcher) ReadRoster(frames []image.Image) []RosterEntry { return w.readRoster(frames) }
+
+// SetClock replaces the watcher's clock (`vision simulate` replays saved
+// frames at their own times).
+func (w *Watcher) SetClock(now func() time.Time) { w.now = now }
+
+// knownNameIn reads name boxes partly hidden under a cursor: a reading
+// that is a known player's name, or the start (two characters or more) of
+// exactly one known player's name, names them; nothing else counts.
+func (w *Watcher) knownNameIn(crops []image.Image) string {
+	if w.ocr == nil {
+		return ""
+	}
+	players, _ := w.core.Players()
+	names := make([]string, 0, len(players))
+	for _, p := range players {
+		names = append(names, p.Name)
+	}
+	for _, c := range crops {
+		for _, v := range ocr.Variants(c) {
+			text := ocr.NormalizeName(w.recognize(v))
+			if text == "" || ocr.IsPlaceholder(text) {
+				continue
+			}
+			if m := ocr.MatchName(text, names); m != "" {
+				return m
+			}
+			if m := uniquePrefix(text, names); m != "" {
+				return m
+			}
+		}
+	}
+	return ""
+}
+
+// uniquePrefix is the one name starting with text (two characters or
+// more, kana folded), "" when none or several do.
+func uniquePrefix(text string, names []string) string {
+	t := ocr.FoldKana(ocr.NormalizeName(text))
+	if len([]rune(t)) < 2 {
+		return ""
+	}
+	found := ""
+	for _, n := range names {
+		if strings.HasPrefix(ocr.FoldKana(ocr.NormalizeName(n)), t) {
+			if found != "" {
+				return ""
+			}
+			found = n
+		}
+	}
+	return found
+}
