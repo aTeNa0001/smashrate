@@ -500,6 +500,7 @@ func visionCmd(cfg config.Config, c *core.Core, args []string) error {
 	chars := fs.String("chars", "", "comma-separated characters per column (P1,P2,...)")
 	ranks := fs.String("ranks", "", "comma-separated placements per column, e.g. 1,2")
 	names := fs.String("names", "", "comma-separated player names per column (the name tags)")
+	scratch := fs.Bool("scratch", false, "simulate: the configured database is a scratch copy (it gets recorded into)")
 	scale := fs.Int("scale", 0, "regions: also write up_*.png crops enlarged by this factor (what the OCR engine sees)")
 	withOCR := fs.Bool("ocr", false, "test: also run the OCR engine on each column's name tag and caption and print what it reads")
 	winner := fs.Int("winner", 0, "regions: column (1-based) of the 1st-place panel, whose caption/tag regions are shifted down")
@@ -815,7 +816,11 @@ func visionCmd(cfg config.Config, c *core.Core, args []string) error {
 	case "simulate":
 		// feed saved frames named <yyyymmdd-hhmmss[.mmm]>.jpg (data/ring) to a
 		// watcher at their own times: what would have been recorded. It
-		// records into the configured database: point -config at a copy.
+		// records into the configured database: point -config at a copy
+		// whose database AND data_dir are scratch ones, and say -scratch.
+		if !*scratch {
+			return fmt.Errorf("simulate records into %s: use a -config whose database is a scratch copy, then add -scratch", cfg.Server.Database)
+		}
 		files, _ := filepath.Glob(filepath.Join(fs.Arg(0), "*.jpg"))
 		sort.Strings(files)
 		w, err := vision.NewWatcher(cfg.Vision, c, cfg.Server.DataDir, nil)

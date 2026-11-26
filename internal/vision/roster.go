@@ -307,14 +307,25 @@ func (w *Watcher) rosterName(crops []image.Image, hashes []uint64) (name string,
 }
 
 // rosterFighter reads the fighter's name over the portrait (crops newest
-// first): the newest frame's reading that names a fighter.
+// first): the newest reading, provided another frame reads the same (one
+// frame alone put はるか on Ness, three ports to the left, on 2026-11-25; a
+// fighter left unread is better than a wrong one).
 func (w *Watcher) rosterFighter(crops []image.Image) string {
 	if w.ocr == nil {
 		return ""
 	}
+	var reads []string
 	for _, c := range crops {
 		for _, v := range ocr.Variants(c) {
 			if k := resolveFighter(w.recognize(v)); k != "" {
+				reads = append(reads, k)
+				break
+			}
+		}
+	}
+	for i, k := range reads {
+		for _, o := range reads[i+1:] {
+			if o == k {
 				return k
 			}
 		}
