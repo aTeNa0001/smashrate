@@ -75,3 +75,28 @@ func TestAPlaceholderNextToAPersonIsIgnored(t *testing.T) {
 		t.Errorf("a CPU tag read as %q, want the placeholder", l)
 	}
 }
+
+// A tag with no text hashes to (near) zero; such a template would name
+// whoever's tag could not be read (2026-11-25: やくしんじ on 4P's pale green
+// band read as いけす, whose two blank templates were learned on 11-24).
+func TestABlankTagNamesNobody(t *testing.T) {
+	c, _ := core.Open(":memory:")
+	defer c.Close()
+	_ = c.AddTemplate(KindName, "いけす", 0)
+	_ = c.AddTemplate(KindName, "いけす", 1<<9)
+	cfg := config.Default().Vision
+	det, _ := NewDetector(cfg, c)
+	for _, h := range []uint64{0, 1 << 9, 3} {
+		if l, _, ok := det.classify(KindName, h, cfg.NameThreshold); ok {
+			t.Errorf("hash %x named %q", h, l)
+		}
+	}
+	w, _ := NewWatcher(cfg, c, t.TempDir(), nil)
+	w.learn(KindName, "やくしんじ", 0)
+	ts, _ := c.Templates(KindName)
+	for _, tp := range ts {
+		if tp.Label == "やくしんじ" {
+			t.Error("a blank tag was learned")
+		}
+	}
+}

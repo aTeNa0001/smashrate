@@ -269,7 +269,7 @@ func (w *Watcher) readRoster(frames []image.Image) []RosterEntry {
 				continue
 			}
 			crops = append(crops, Crop(s.img, nameCrop(box)))
-			hashes = append(hashes, TagHash(s.img, nameCrop(box)))
+			hashes = append(hashes, boxHash(s.img, box))
 		}
 		e := RosterEntry{Port: i + 1}
 		switch {
@@ -440,3 +440,8 @@ func uniquePrefix(text string, names []string) string {
 	}
 	return found
 }
+
+// boxHash hashes a name box's inside. The box is pale with dark text, so
+// the results tags' white-text hash sees next to nothing in it; the
+// gradient hash sees the text whatever its colour.
+func boxHash(img image.Image, box image.Rectangle) uint64 { return DHash(img, nameCrop(box)) }

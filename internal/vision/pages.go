@@ -3,6 +3,7 @@ package vision
 import (
 	"fmt"
 	"image"
+	"log"
 	"math/bits"
 	"sort"
 	"strconv"
@@ -187,7 +188,9 @@ func TeachPage(c *core.Core, cfg config.VisionConfig, img image.Image, players i
 				if err != nil {
 					return err
 				}
-				if err := c.AddTemplate(KindName, p.Name, TagHash(img, Rect(b, nameRegion))); err != nil {
+				if h := TagHash(img, Rect(b, nameRegion)); !tagSeen(h) {
+					log.Printf("vision: teach: column %d shows no name tag text; its name is not learned", i+1)
+				} else if err := c.AddTemplate(KindName, p.Name, h); err != nil {
 					return err
 				}
 			}

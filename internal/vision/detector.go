@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"image"
 	_ "image/jpeg" // enable JPEG decoding for FileSource
+	"log"
 	"math/bits"
 	"strconv"
 	"strings"
@@ -114,7 +115,7 @@ func (d *Detector) Reload(c *core.Core) error {
 		case KindScreen:
 			list = usableScreens(list)
 		case KindName, KindRosterName:
-			list = uncontestedPlaceholders(list, d.cfg.NameThreshold)
+			list = uncontestedPlaceholders(seenTags(list), d.cfg.NameThreshold)
 		}
 		ts[kind] = list
 	}
@@ -235,6 +236,9 @@ func (d *Detector) classifyRank(sig uint64) (string, int, bool) {
 
 // classify returns the nearest template label within threshold.
 func (d *Detector) classify(kind string, h uint64, threshold int) (string, int, bool) {
+	if (kind == KindName || kind == KindRosterName) && !tagSeen(h) {
+		return "", 64, false // no tag text: matches every other blank tag
+	}
 	best, bestDist := "", 65
 	d.mu.RLock()
 	defer d.mu.RUnlock()
@@ -446,7 +450,9 @@ func Teach(c *core.Core, cfg config.VisionConfig, img image.Image, players int, 
 				return err
 			}
 			_, nameRegion, _ := SlotRegions(img, layout, i, winner)
-			if err := c.AddTemplate(KindName, p.Name, TagHash(img, Rect(b, nameRegion))); err != nil {
+			if h := TagHash(img, Rect(b, nameRegion)); !tagSeen(h) {
+				log.Printf("vision: teach: column %d shows no name tag text; its name is not learned", i+1)
+			} else if err := c.AddTemplate(KindName, p.Name, h); err != nil {
 				return err
 			}
 		}
@@ -487,4 +493,25 @@ func fillMissingRank(r *Reading) {
 			return
 		}
 	}
+}
+
+// minTagBits is the least a name tag's hash must show. TagHash is zero
+// where it finds no tag text (white text on 4P's pale green band, a crop
+// beside the tag); such a hash matched every other unreadable tag, and on
+// 2026-11-24 two of them were learned as いけす, who then "played" whenever
+// a tag could not be read (やくしんじ on 4P on 11-25).
+const minTagBits = 4
+
+// tagSeen reports whether a name tag hash shows any text.
+func tagSeen(h uint64) bool { return bits.OnesCount64(h) >= minTagBits }
+
+// seenTags drops the name templates that show no text.
+func seenTags(list []core.Template) []core.Template {
+	out := list[:0:0]
+	for _, t := range list {
+		if tagSeen(t.Hash) {
+			out = append(out, t)
+		}
+	}
+	return out
 }

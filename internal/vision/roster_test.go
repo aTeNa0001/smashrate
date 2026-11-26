@@ -126,7 +126,7 @@ func TestAMatchSeenOnlyOnTheReadyPageIsRecorded(t *testing.T) {
 		if _, err := c.GetOrCreatePlayer(sevenNames[i]); err != nil {
 			t.Fatal(err)
 		}
-		if err := c.AddTemplate(KindRosterName, sevenNames[i], TagHash(css, nameCrop(box))); err != nil {
+		if err := c.AddTemplate(KindRosterName, sevenNames[i], boxHash(css, box)); err != nil {
 			t.Fatal(err)
 		}
 	}

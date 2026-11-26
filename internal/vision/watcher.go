@@ -202,6 +202,9 @@ func (w *Watcher) recognize(crop image.Image) string {
 
 // learn stores a hash under a label and reloads the detector.
 func (w *Watcher) learn(kind, label string, hash uint64) {
+	if (kind == KindName || kind == KindRosterName) && !tagSeen(hash) {
+		return // no text: it would match every unreadable tag
+	}
 	if err := w.core.AddTemplate(kind, label, hash); err == nil {
 		_ = w.det.Reload(w.core)
 	}
