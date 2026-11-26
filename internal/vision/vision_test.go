@@ -220,6 +220,7 @@ func TestNameTagsIdentifyPlayersWithoutPorts(t *testing.T) {
 	}
 
 	// players swap seats: names follow the tags, not the ports
+	w.lastMatch = 0 // a match played in between
 	f2 := frame(cfg, 2, []int64{12, 11}, []int64{21, 22}, 42, 41)
 	feed(w, f2)
 	ms, _ = newestFirst(c)
@@ -346,6 +347,7 @@ func TestOCRRegistersNewcomersOnce(t *testing.T) {
 	}
 
 	// same tags again: matched by hash, no OCR
+	w.lastMatch = 0                                                  // a match played in between
 	feed(w, frame(cfg, 2, []int64{12, 11}, []int64{21, 22}, 42, 41)) // seats swapped, Hanako (now P1) wins
 	ms, _ = newestFirst(c)
 	if len(ms) != 2 || ms[0].Entries[0].PlayerName != "Hanako" || ms[0].Entries[0].Rank != 1 || ms[0].Entries[1].PlayerName != "たろう" {
@@ -370,6 +372,7 @@ func TestOCRRegistersNewcomersOnce(t *testing.T) {
 	l4, _ := cfg.Layout(2, "")
 	cr := Crop(f4, Rect(f4.Bounds(), l4.Slots[1].Name))
 	fake.byHash[DHash(cr, cr.Bounds())] = "P 2"
+	w.lastMatch = 0 // a match played in between
 	feed(w, f4)
 	ms, _ = newestFirst(c)
 	if len(ms) != 3 || ms[0].Rated || !ms[0].Entries[1].CPU {

@@ -49,6 +49,7 @@ type Watcher struct {
 	victoryAt      time.Time
 	victoryDir     string
 	kitStart       time.Time
+	jobDir         string // the burst folder of the vote the worker is on
 	lastRecordedAt time.Time
 	lastRecordedID int64
 	kitVictoryAt   time.Time
@@ -72,13 +73,19 @@ type Watcher struct {
 	lastMatch  int64          // its id
 	lastPeople map[int]string // its entries that are people, not CPUs, by port
 	cooldown   time.Time
-	// played is how long a moving picture other than the results screen has
-	// been seen since the last match was recorded: evidence that another
-	// match was played (see sameMatch). playHash and playAt sample the
-	// picture once a second (capture goroutine only).
-	played   time.Duration
-	playHash uint64
-	playAt   time.Time
+	lastAt     time.Time // when its results screen appeared
+	// playTotal is how long a moving picture other than the results screen
+	// has been seen in all, playMarks the running total over time: the play
+	// between two results
+	// screens is evidence that another match was played (see sameMatch).
+	// It is taken by the time each screen appeared, not when the record
+	// worker gets to it (2026-11-26: records ran 1.5-2.5 minutes behind).
+	// playHash and playAt sample the picture once a second (capture
+	// goroutine only).
+	playTotal time.Duration
+	playMarks []playMark
+	playHash  uint64
+	playAt    time.Time
 	// No Signal (see nosignal.go; capture goroutine only)
 	asleep     bool
 	nsSince    time.Time
@@ -91,7 +98,8 @@ type Watcher struct {
 	area areaTracker
 	// the latest frames of the character select screen (see roster.go;
 	// capture goroutine only)
-	selFrames                 []image.Image
+	selFrames                 []selFrame
+	selSeen                   [][]selFrame
 	selAt, selAdded, selCheck time.Time
 }
 
@@ -755,12 +763,12 @@ type recordJob struct {
 	samples []image.Image
 	merged  *Reading
 	vote    string
-	start   time.Time     // when the results screen appeared
-	sel     []image.Image // the select screen before the match (see roster.go)
+	start   time.Time   // when the results screen appeared
+	sel     *selectShot // the select screen before the match (see roster.go)
 }
 
 func (w *Watcher) runRecord(j *recordJob) {
-	w.kitStart = j.start
+	w.kitStart, w.jobDir = j.start, j.dir
 	w.handleWith(j.img, j.samples, j.merged, j.sel)
 	w.mu.Lock()
 	last := w.stats.LastMessage
@@ -778,7 +786,7 @@ func (w *Watcher) Drain() { w.pendingJobs.Wait() }
 const playedEnough = 30 * time.Second
 
 // notePlay samples a frame that is not the results screen once a second
-// and adds the time to w.played when the picture moved. A pause (capture
+// and adds the time to the play timeline when the picture moved. A pause (capture
 // idle, the Switch asleep, No Signal) adds nothing, however long.
 func (w *Watcher) notePlay(h uint64, now time.Time) {
 	gap := now.Sub(w.playAt)
@@ -787,10 +795,34 @@ func (w *Watcher) notePlay(h uint64, now time.Time) {
 	}
 	if !w.playAt.IsZero() && Hamming(h, w.playHash) > changedBits {
 		w.mu.Lock()
-		w.played += min(gap, 2*time.Second)
+		w.playTotal += min(gap, 2*time.Second)
+		if len(w.playMarks) >= maxPlayMarks {
+			w.playMarks = append(w.playMarks[:0], w.playMarks[maxPlayMarks/2:]...)
+		}
+		w.playMarks = append(w.playMarks, playMark{at: now, total: w.playTotal})
 		w.mu.Unlock()
 	}
 	w.playHash, w.playAt = h, now
+}
+
+// playMark is the play seen in all by one moment.
+type playMark struct {
+	at    time.Time
+	total time.Duration
+}
+
+// maxPlayMarks bounds the play timeline: one mark a second of play, so
+// over an hour of it, far longer than a record waits for the worker.
+const maxPlayMarks = 4096
+
+// playedBy is the play seen in all by t (w.mu held). Before the first mark
+// kept it is 0: a time that old only makes the play since it look longer.
+func (w *Watcher) playedBy(t time.Time) time.Duration {
+	i := sort.Search(len(w.playMarks), func(i int) bool { return w.playMarks[i].at.After(t) })
+	if i == 0 {
+		return 0
+	}
+	return w.playMarks[i-1].total
 }
 
 // sameMatch reports whether in is the match recorded last, read again: the
@@ -804,12 +836,14 @@ func (w *Watcher) notePlay(h uint64, now time.Time) {
 // half-flipped panel taken for a CPU's), and on 2026-11-23 one 4-player
 // match was recorded three times, with one, two and three people in it.
 // better is true when this reading names more people than the recorded
-// one; the record is then corrected rather than kept.
-func (w *Watcher) sameMatch(in core.MatchInput) (id int64, better, reread bool) {
+// one; the record is then corrected rather than kept. at is when this
+// reading's screen appeared.
+func (w *Watcher) sameMatch(in core.MatchInput, at time.Time) (id int64, better, reread bool) {
 	key, people := placementKey(in)
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if w.lastMatch == 0 || (!w.now().Before(w.cooldown) && w.played >= playedEnough) {
+	played := w.playedBy(at) - w.playedBy(w.lastAt)
+	if w.lastMatch == 0 || (!at.Before(w.cooldown) && played >= playedEnough) {
 		return 0, false, false
 	}
 	if key != w.lastSeen {
@@ -818,16 +852,30 @@ func (w *Watcher) sameMatch(in core.MatchInput) (id int64, better, reread bool) 
 		// (2026-11-25, seven players with two tied 6th: one column unread on
 		// the first frames, its placement inferred as 7th, read as 6th a
 		// moment later, and recorded twice). The later reading replaces it.
-		if w.played < playedEnough && len(people) >= 2 && len(people) == len(in.Entries) && maps.Equal(people, w.lastPeople) {
+		if played < playedEnough && len(people) >= 2 && len(people) == len(in.Entries) && maps.Equal(people, w.lastPeople) {
 			w.lastSeen = key
 			return w.lastMatch, true, true
 		}
 		return 0, false, false
 	}
+	var differ []string
 	for port, name := range people {
 		if was, ok := w.lastPeople[port]; ok && was != name {
-			return 0, false, false // other people: another match
+			if played >= playedEnough {
+				return 0, false, false // other people: another match
+			}
+			differ = append(differ, fmt.Sprintf("P%d %s / %s", port, was, name))
 		}
+	}
+	if len(differ) > 0 {
+		// The same placement on every port and no match played since: one
+		// match whose tags read differently (2026-11-26: the results page
+		// read 1P's tag as another name, the ready page and the select
+		// screen read it right, 6 s later; recorded twice). The record
+		// stays; which reading is right is for a person to say.
+		sort.Strings(differ)
+		log.Printf("vision: #%d read again with other names (%s: recorded / now); kept as recorded, `reassign` if it is wrong", w.lastMatch, strings.Join(differ, ", "))
+		return w.lastMatch, false, false
 	}
 	if len(people) > len(w.lastPeople) {
 		w.lastPeople = people
@@ -837,7 +885,7 @@ func (w *Watcher) sameMatch(in core.MatchInput) (id int64, better, reread bool) 
 }
 
 // recorded remembers the match just recorded for sameMatch.
-func (w *Watcher) recorded(in core.MatchInput, id int64) {
+func (w *Watcher) recorded(in core.MatchInput, id int64, at time.Time) {
 	key, people := placementKey(in)
 	cd := time.Duration(w.cfg.CooldownSeconds) * time.Second
 	if cd <= 0 {
@@ -845,8 +893,7 @@ func (w *Watcher) recorded(in core.MatchInput, id int64) {
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	w.lastSeen, w.lastMatch, w.lastPeople, w.cooldown = key, id, people, w.now().Add(cd)
-	w.played = 0
+	w.lastSeen, w.lastMatch, w.lastPeople, w.lastAt, w.cooldown = key, id, people, at, at.Add(cd)
 }
 
 // placementKey is a match's placements by port, and who of its entries
@@ -872,6 +919,7 @@ func (w *Watcher) frameRate() float64 {
 }
 
 func (w *Watcher) handle(img image.Image, samples []image.Image, r *Reading) {
+	w.kitStart = w.now()
 	w.handleWith(img, samples, r, nil)
 }
 
@@ -879,7 +927,7 @@ func (w *Watcher) handle(img image.Image, samples []image.Image, r *Reading) {
 // when none was): its roster names every port of a vote from the ready
 // page alone, and fills the names and characters the results screen left
 // unread.
-func (w *Watcher) handleWith(img image.Image, samples []image.Image, r *Reading, sel []image.Image) {
+func (w *Watcher) handleWith(img image.Image, samples []image.Image, r *Reading, sel *selectShot) {
 	// Placements first: a reading that cannot be recorded must not OCR
 	// tags and register people (2026-11-22: a 3-player screen read as a
 	// 2-player one, no placement on it, still created a player "ー3P骭").
@@ -916,10 +964,19 @@ func (w *Watcher) handleWith(img image.Image, samples []image.Image, r *Reading,
 			needRoster = true
 		}
 	}
-	if needRoster && len(sel) > 0 {
-		if roster = w.readRoster(sel); len(roster) != len(r.Slots) {
+	if needRoster && sel != nil && len(sel.frames) > 0 {
+		if roster = w.readRoster(sel.frames, sel.uncovered); len(roster) != len(r.Slots) {
 			log.Printf("vision: the select screen showed %d players, the results %d: roster not used", len(roster), len(r.Slots))
 			roster = nil
+		}
+		unnamed := roster == nil
+		for _, e := range roster {
+			if e.Name == "" && !e.CPU {
+				unnamed = true
+			}
+		}
+		if unnamed {
+			w.keepSelect(w.jobDir, sel)
 		}
 	}
 	if r.Page == PageReady && roster == nil {
@@ -1114,7 +1171,7 @@ func (w *Watcher) handleWith(img image.Image, samples []image.Image, r *Reading,
 		msg = append(msg, "未知の画像があります。`learn <画像ID> <ラベル>` で教えてください:\n  "+strings.Join(unknown, "\n  "))
 	}
 	if len(unidentified) == 0 && complete {
-		id, better, reread := w.sameMatch(in)
+		id, better, reread := w.sameMatch(in, w.kitStart)
 		if reread && guessed {
 			// a placement guessed from the others must not overwrite ones
 			// read directly (a tie makes the guess wrong)
@@ -1135,7 +1192,7 @@ func (w *Watcher) handleWith(img image.Image, samples []image.Image, r *Reading,
 				msg = append(msg, fmt.Sprintf("同じ試合を読み直したので #%d を更新しました。", id))
 			}
 		} else if m, err = w.core.RecordMatch(in); err == nil {
-			w.recorded(in, m.ID)
+			w.recorded(in, m.ID, w.kitStart)
 		}
 		if err != nil {
 			msg = append(msg, "自動記録に失敗: "+err.Error())

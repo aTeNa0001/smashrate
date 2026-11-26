@@ -251,6 +251,61 @@ func TestAReadingWithoutPlacementsCreatesNobody(t *testing.T) {
 // A re-read whose placement was guessed from the others (one column unread)
 // does not overwrite placements read directly: with a tie the guess is
 // wrong.
+// 2026-11-26: a 6-player match's results page read 1P's tag as another
+// name; the ready page 6 s later, with the select screen, read it right.
+// The same placement on every port with no match played in between is one
+// match, whatever the names: it was recorded twice.
+func TestOneMatchReadWithAnotherNameIsOneRecord(t *testing.T) {
+	c, w, f1, _ := setupBurst(t, 0)
+	clock := time.Date(2026, 11, 26, 21, 5, 29, 0, time.UTC)
+	w.now = func() time.Time { return clock }
+	layout, _ := w.cfg.Layout(2, "")
+	w.handle(f1, nil, &Reading{Players: 2, Page: PageResults, Layout: layout, Slots: []SlotReading{
+		{Port: 1, Rank: 2, Name: "Jiro", Char: "mario"}, {Port: 2, Rank: 1, Name: "Hanako", Char: "link"}}})
+	clock = clock.Add(6 * time.Second)
+	w.handle(f1, nil, &Reading{Players: 2, Page: PageResults, Layout: layout, Slots: []SlotReading{
+		{Port: 1, Rank: 2, Name: "Taro", Char: "mario"}, {Port: 2, Rank: 1, Name: "Hanako"}}})
+	if ms, _ := c.Matches(10, 0); len(ms) != 1 {
+		t.Fatalf("%d matches recorded, want 1", len(ms))
+	}
+}
+
+// The record worker ran 1.5-2.5 minutes behind the screen on 2026-11-26.
+// Whether a match was played between two readings goes by when their
+// screens appeared, not by when the worker reads them: play seen after a
+// screen must not make it a new match (nor the next match's results, read
+// late, look like a re-read).
+func TestPlayIsCountedByWhenTheScreenAppeared(t *testing.T) {
+	c, w, f1, _ := setupBurst(t, 0)
+	clock := time.Date(2026, 11, 26, 21, 5, 29, 0, time.UTC)
+	w.now = func() time.Time { return clock }
+	layout, _ := w.cfg.Layout(2, "")
+	reading := func() *Reading {
+		return &Reading{Players: 2, Page: PageResults, Layout: layout, Slots: []SlotReading{
+			{Port: 1, Rank: 2, Name: "Taro", Char: "mario"}, {Port: 2, Rank: 1, Name: "Hanako", Char: "link"}}}
+	}
+	first := clock
+	w.runRecord(&recordJob{img: f1, merged: reading(), start: first})
+	play := func(seconds int) {
+		for i := 0; i < seconds; i++ {
+			clock = clock.Add(time.Second)
+			img := image.NewRGBA(image.Rect(0, 0, 640, 360))
+			paint(img, img.Bounds(), int64(3000+int(clock.Unix()%1000)))
+			w.Process(img)
+		}
+	}
+	play(90) // the next match, while the worker is still on the screen below
+	w.runRecord(&recordJob{img: f1, merged: reading(), start: first.Add(6 * time.Second)})
+	if ms, _ := c.Matches(10, 0); len(ms) != 1 {
+		t.Fatalf("%d matches after the same screen read late, want 1", len(ms))
+	}
+	// the next match's results, the same placements, seen after the play
+	w.runRecord(&recordJob{img: f1, merged: reading(), start: clock})
+	if ms, _ := c.Matches(10, 0); len(ms) != 2 {
+		t.Fatalf("%d matches after another match, want 2", len(ms))
+	}
+}
+
 func TestAGuessedPlacementDoesNotOverwriteARecord(t *testing.T) {
 	c, w, f1, _ := setupBurst(t, 0)
 	clock := time.Date(2026, 11, 25, 17, 31, 0, 0, time.UTC)

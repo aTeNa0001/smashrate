@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"image"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -195,6 +196,70 @@ func TestAHiddenBoxNamesOnlyAKnownPlayer(t *testing.T) {
 	for text, want := range map[string]string{"けん": "けんちゃな", "けんちゃな": "けんちゃな", "はる": "", "た": "", "ゆうた": ""} {
 		if got := uniquePrefix(text, names); got != want {
 			t.Errorf("%q named %q, want %q", text, got, want)
+		}
+	}
+}
+
+// 2026-11-26 21:00: six players, a newcomer (やぶにき) among them, 3P's
+// cursor cutting 4P's box short. The box spacing came out wrong, 2P-6P were
+// all taken for boxes under cursors, and the match went unrecorded.
+func TestACursorCuttingABoxShortHidesNoOtherBox(t *testing.T) {
+	want := map[string][]bool{
+		"default-tag":    {false, false, false, false, false, false},
+		"own-cursor":     {false, false, false, false, false, true},
+		"named":          {false, false, false, false, false, false},
+		"other-cursor":   {false, false, false, false, false, true},
+		"ready-to-fight": {false, false, true, false, false, false},
+	}
+	for f, w := range want {
+		_, hid := findNameBoxes(officeFrame(t, "roster/css-6p-"+f+".jpg"))
+		if !slices.Equal(hid, w) {
+			t.Errorf("%s: hidden %v, want %v", f, hid, w)
+		}
+	}
+}
+
+var tonightsSix = []string{"ソルト", "みね", "ゆうちゃん", "おつき", "はるか", "やぶにき"}
+
+func TestTheNewcomersSixPlayerMatchIsRecorded(t *testing.T) {
+	c, _ := core.Open(":memory:")
+	defer c.Close()
+	named := officeFrame(t, "roster/css-6p-named.jpg")
+	for i, box := range nameBoxes(named) {
+		if _, err := c.GetOrCreatePlayer(tonightsSix[i]); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.AddTemplate(KindRosterName, tonightsSix[i], boxHash(named, box)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w, err := NewWatcher(config.Default().Vision, c, t.TempDir(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := time.Date(2026, 11, 26, 20, 55, 24, 0, time.Local)
+	w.SetClock(func() time.Time { return at })
+	step := func(img image.Image, n int) {
+		for i := 0; i < n; i++ {
+			w.Process(img)
+			at = at.Add(time.Second)
+		}
+	}
+	for _, f := range []string{"default-tag", "own-cursor", "named", "named", "other-cursor", "ready-to-fight"} {
+		step(officeFrame(t, "roster/css-6p-"+f+".jpg"), 1)
+	}
+	step(officeFrame(t, "roster/hud-6p.jpg"), 60)
+	step(officeFrame(t, "ready/ready-6p-b.jpg"), 4)
+	step(officeFrame(t, "roster/hud-6p.jpg"), 2)
+	w.Flush()
+	ms, _ := newestFirst(c)
+	if len(ms) != 1 {
+		t.Fatalf("recorded %d matches, want 1 (%s)", len(ms), w.Status().LastMessage)
+	}
+	ranks := []int{6, 1, 2, 5, 3, 4}
+	for _, e := range ms[0].Entries {
+		if e.PlayerName != tonightsSix[e.Port-1] || e.Rank != ranks[e.Port-1] {
+			t.Errorf("P%d: %s %d位, want %s %d位", e.Port, e.PlayerName, e.Rank, tonightsSix[e.Port-1], ranks[e.Port-1])
 		}
 	}
 }

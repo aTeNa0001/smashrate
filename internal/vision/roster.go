@@ -1,8 +1,11 @@
 package vision
 
 import (
+	"fmt"
 	"image"
 	"log"
+	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -131,10 +134,25 @@ func findNameBoxes(img image.Image) (boxes []image.Rectangle, hidden []bool) {
 	if len(full) < 2 {
 		return nil, nil
 	}
-	pitch := w
+	// the spacing: the median of the steps between boxes, at their left and
+	// at their right edges. A box a cursor cuts short still counts as a box,
+	// but one of its edges is off (2026-11-26: 4P cut by 3P's cursor made the
+	// smallest step 256 for 290, and 2P-6P were all taken for boxes under
+	// cursors, a newcomer among them left unnamed). A step over a box not
+	// found counts as two.
+	rough := w
 	for i := 1; i < len(full); i++ {
-		pitch = min(pitch, full[i].x0-full[i-1].x0)
+		rough = min(rough, full[i].x0-full[i-1].x0)
 	}
+	var steps []int
+	for i := 1; i < len(full); i++ {
+		for _, d := range []int{full[i].x0 - full[i-1].x0, full[i].x1 - full[i-1].x1} {
+			k := max(1, (d+rough/2)/max(1, rough))
+			steps = append(steps, d/k)
+		}
+	}
+	sort.Ints(steps)
+	pitch := steps[(len(steps)-1)/2]
 	if pitch < bw {
 		return nil, nil // overlapping "boxes": not the select screen
 	}
@@ -234,9 +252,11 @@ func resolveFighter(text string) string {
 // and each port's name and fighter come from the frames with that count,
 // the newest first (people change their minds until the match starts). A
 // box half under a cursor is not read on that frame (2026-11-25: けんちゃな
-// read as "けん" twice there, and registered). Runs on the record worker:
-// it may OCR.
-func (w *Watcher) readRoster(frames []image.Image) []RosterEntry {
+// read as "けん" twice there, and registered). A box under a cursor on every
+// one of them is read from uncovered, by port: earlier frames that showed
+// it uncovered (a default tag read there is no answer: the name may have
+// been chosen since). Runs on the record worker: it may OCR.
+func (w *Watcher) readRoster(frames []image.Image, uncovered [][]image.Image) []RosterEntry {
 	type seen struct {
 		img    image.Image
 		boxes  []image.Rectangle
@@ -272,9 +292,23 @@ func (w *Watcher) readRoster(frames []image.Image) []RosterEntry {
 			hashes = append(hashes, boxHash(s.img, box))
 		}
 		e := RosterEntry{Port: i + 1}
+		earlier := false
+		if len(crops) == 0 && len(uncovered) == n {
+			for k := len(uncovered[i]) - 1; k >= 0; k-- {
+				img := uncovered[i][k]
+				if bx, hid := findNameBoxes(img); len(bx) == n && !hid[i] {
+					crops = append(crops, Crop(img, nameCrop(bx[i])))
+					hashes = append(hashes, boxHash(img, bx[i]))
+					earlier = true
+				}
+			}
+		}
 		switch {
 		case len(crops) > 0:
 			e.Name, e.CPU = w.rosterName(crops, hashes)
+			if earlier && e.CPU {
+				e.Name, e.CPU = w.knownNameIn(hiddenCrops), false
+			}
 		default:
 			// under a cursor on every frame (2026-11-25: 6P all through two
 			// matches): what shows of it may name a known player, never a
@@ -344,10 +378,27 @@ const (
 	// the select screen is looked for this often (the check is cheap but
 	// not free)
 	rosterCheck = 250 * time.Millisecond
+	// rosterSettle: the select screen's last second is the way into the
+	// match ("READY TO FIGHT", then the flash); its frames are left out when
+	// there are earlier ones (2026-11-26: a 6-player match read again from
+	// the 1 fps ring named all six; live, from its last frames, three)
+	rosterSettle = time.Second
+	// frames kept: the samples, and the ones the settling leaves out
+	rosterKeep = rosterSamples + 2
+	// rosterSeen is how many frames showing each name box uncovered are
+	// kept (two readings must agree to register a newcomer)
+	rosterSeen = 2
 )
 
-// noteSelect keeps the latest frames of the character select screen.
-// Capture goroutine only.
+// selFrame is one select-screen frame and when it was seen.
+type selFrame struct {
+	img image.Image
+	at  time.Time
+}
+
+// noteSelect keeps the latest frames of the character select screen, and
+// by port the latest that showed its name box uncovered. Capture goroutine
+// only.
 func (w *Watcher) noteSelect(img image.Image, now time.Time) {
 	if now.Sub(w.selCheck) < rosterCheck {
 		return
@@ -357,18 +408,39 @@ func (w *Watcher) noteSelect(img image.Image, now time.Time) {
 		return
 	}
 	if now.Sub(w.selAt) > rosterNew {
-		w.selFrames = nil
+		w.selFrames, w.selSeen = nil, nil
 	}
 	w.selAt = now
 	if len(w.selFrames) > 0 && now.Sub(w.selAdded) < rosterGap {
-		w.selFrames[len(w.selFrames)-1] = img // the newest stays the newest
+		w.selFrames[len(w.selFrames)-1] = selFrame{img, now} // the newest stays the newest
 		return
 	}
-	w.selFrames = append(w.selFrames, img)
-	if len(w.selFrames) > rosterSamples {
+	w.selFrames = append(w.selFrames, selFrame{img, now})
+	if len(w.selFrames) > rosterKeep {
 		w.selFrames = w.selFrames[1:]
 	}
 	w.selAdded = now
+	if bx, hid := findNameBoxes(img); bx != nil {
+		if len(bx) != len(w.selSeen) {
+			w.selSeen = make([][]selFrame, len(bx)) // people came or went
+		}
+		for i := range bx {
+			if !hid[i] {
+				w.selSeen[i] = append(w.selSeen[i], selFrame{img, now})
+				if len(w.selSeen[i]) > rosterSeen+2 {
+					w.selSeen[i] = w.selSeen[i][1:]
+				}
+			}
+		}
+	}
+}
+
+// selectShot is the select screen kept for one match: its latest settled
+// frames (oldest first) and, by port, the latest settled frames that showed
+// that port's name box uncovered.
+type selectShot struct {
+	frames    []image.Image
+	uncovered [][]image.Image
 }
 
 // rosterMaxAge is how long before the results the select screen may have
@@ -376,18 +448,60 @@ func (w *Watcher) noteSelect(img image.Image, now time.Time) {
 // around it.
 const rosterMaxAge = 20 * time.Minute
 
-// selectFrames is a copy of the select screen's latest frames when they
-// were seen before start and recently enough to be this match's, else nil.
-// Capture goroutine only.
-func (w *Watcher) selectFrames(start time.Time) []image.Image {
+// selectFrames is a copy of the select screen kept when it was seen before
+// start and recently enough to be this match's, else nil. Capture
+// goroutine only.
+func (w *Watcher) selectFrames(start time.Time) *selectShot {
 	if len(w.selFrames) == 0 || w.selAt.After(start) || start.Sub(w.selAt) > rosterMaxAge {
 		return nil
 	}
-	return append([]image.Image(nil), w.selFrames...)
+	cut := w.selAt.Add(-rosterSettle)
+	settled := func(fs []selFrame, keep int) []image.Image {
+		var out []image.Image
+		for _, f := range fs {
+			if !f.at.After(cut) {
+				out = append(out, f.img)
+			}
+		}
+		if len(out) == 0 { // a select screen this short: all of it
+			for _, f := range fs {
+				out = append(out, f.img)
+			}
+		}
+		if len(out) > keep {
+			out = out[len(out)-keep:]
+		}
+		return out
+	}
+	s := &selectShot{frames: settled(w.selFrames, rosterSamples)}
+	for _, f := range w.selSeen {
+		s.uncovered = append(s.uncovered, settled(f, rosterSeen))
+	}
+	return s
+}
+
+// keepSelect saves the select screen a roster was read from into the
+// burst's folder when it left someone unnamed, to see why later.
+func (w *Watcher) keepSelect(dir string, s *selectShot) {
+	if dir == "" || s == nil {
+		return
+	}
+	sub := filepath.Join(dir, "select")
+	if err := os.MkdirAll(sub, 0o755); err != nil {
+		return
+	}
+	for k, img := range s.frames {
+		_ = writeJPEG(filepath.Join(sub, fmt.Sprintf("%02d.jpg", k+1)), img, 85)
+	}
+	for i, fs := range s.uncovered {
+		for k, img := range fs {
+			_ = writeJPEG(filepath.Join(sub, fmt.Sprintf("p%d-%d.jpg", i+1, k+1)), img, 85)
+		}
+	}
 }
 
 // ReadRoster reads the select screen in frames (the `vision roster` command).
-func (w *Watcher) ReadRoster(frames []image.Image) []RosterEntry { return w.readRoster(frames) }
+func (w *Watcher) ReadRoster(frames []image.Image) []RosterEntry { return w.readRoster(frames, nil) }
 
 // SetClock replaces the watcher's clock (`vision simulate` replays saved
 // frames at their own times).
