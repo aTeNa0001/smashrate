@@ -18,6 +18,7 @@ import (
 	"errors"
 	"fmt"
 	"image"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -532,6 +533,7 @@ type windowsEngine struct {
 	once    sync.Once
 	script  string
 	initErr error
+	server  *lineServer // one powershell.exe kept running (see winocr.ps1 -Serve)
 }
 
 func (w *windowsEngine) Name() string { return "windows" }
@@ -552,6 +554,8 @@ func (w *windowsEngine) RecognizeLang(img image.Image, lang string) (string, err
 		}
 		w.script = filepath.Join(dir, "winocr.ps1")
 		w.initErr = os.WriteFile(w.script, winScript, 0o644)
+		// powershell.exe (5.1) has the WinRT projection; pwsh 7 does not.
+		w.server = &lineServer{name: "powershell.exe", args: []string{"-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", w.script, "-Serve"}}
 	})
 	if w.initErr != nil {
 		return "", w.initErr
@@ -561,10 +565,23 @@ func (w *windowsEngine) RecognizeLang(img image.Image, lang string) (string, err
 		return "", err
 	}
 	defer os.Remove(path)
+	text, err := w.server.ask(lang+"\t"+path, w.timeout)
+	var bad errRead
+	switch {
+	case err == nil:
+		if !utf8.ValidString(text) {
+			return "", errors.New("ocr: output is not UTF-8 (console encoding); rebuild with the current winocr.ps1")
+		}
+		return text, nil
+	case errors.As(err, &bad):
+		return "", err
+	}
+	// the helper would not start or stopped answering: one powershell.exe
+	// for this image, as before the helper
+	log.Printf("ocr: %v; reading this one with a fresh powershell.exe", err)
 	ctx, cancel := context.WithTimeout(context.Background(), w.timeout)
 	defer cancel()
-	// powershell.exe (5.1) has the WinRT projection; pwsh 7 does not.
-	text, err := runCapture(ctx, "powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+	text, err = runCapture(ctx, "powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
 		"-File", w.script, "-Path", path, "-Lang", lang)
 	if err != nil {
 		return "", err
