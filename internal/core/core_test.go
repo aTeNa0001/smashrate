@@ -51,6 +51,43 @@ func TestRecord1v1UpdatesAllScopes(t *testing.T) {
 	}
 }
 
+// The per-character ranking has one row per player and fighter they have
+// played, and leaves out matches with no fighter recorded.
+func TestEveryCharacterRanking(t *testing.T) {
+	c := openTest(t)
+	for _, in := range [][]EntryInput{
+		{e("Taro", "mario", 1, 1), e("Hanako", "link", 2, 2)},
+		{e("Taro", "fox", 1, 2), e("Hanako", "link", 2, 1)},
+		{e("Taro", "", 1, 1), e("Hanako", "", 2, 2)},
+	} {
+		if _, err := c.RecordMatch(MatchInput{Entries: in}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	lb, err := c.Leaderboard(ScopeEveryChar)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]int{}
+	for _, r := range lb {
+		got[r.Player.Name+"/"+r.Char+"/"+r.CharName] = r.Games
+	}
+	want := map[string]int{"Taro/mario/マリオ": 1, "Taro/fox/フォックス": 1, "Hanako/link/リンク": 2}
+	if len(got) != len(want) {
+		t.Fatalf("rows %v, want %v", got, want)
+	}
+	for k, n := range want {
+		if got[k] != n {
+			t.Errorf("%s: %d games, want %d (rows %v)", k, got[k], n, got)
+		}
+	}
+	for i := 1; i < len(lb); i++ {
+		if lb[i].Display > lb[i-1].Display {
+			t.Errorf("not ranked by rating: %+v", lb)
+		}
+	}
+}
+
 func TestFFAAndTeamModes(t *testing.T) {
 	c := openTest(t)
 	m, err := c.RecordMatch(MatchInput{Entries: []EntryInput{e("A", "", 1, 1), e("B", "", 2, 2), e("C", "", 3, 3), e("D", "", 4, 4)}})

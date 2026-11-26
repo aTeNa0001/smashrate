@@ -263,3 +263,153 @@ func TestTheNewcomersSixPlayerMatchIsRecorded(t *testing.T) {
 		}
 	}
 }
+
+// 2026-11-27 00:10: four players with 1P and 4P empty, おつき having left
+// the select screen near its end, and the results screen skipped. The empty
+// 4P seat ended the row of boxes as a hole (the select screen refused), and
+// the frames kept from before おつき left showed five players: the ready
+// page's four placements went unrecorded.
+func TestAFourPlayerMatchWithAnEmptySeatIsRecordedFromTheReadyPage(t *testing.T) {
+	four := []string{"ソルト", "はるか", "いけす", "かねこ"}
+	c, _ := core.Open(":memory:")
+	defer c.Close()
+	seated := officeFrame(t, "roster/css-4p-empty-seat.jpg")
+	if n := len(nameBoxes(seated)); n != 4 {
+		t.Fatalf("%d name boxes with 1P and 4P empty, want 4", n)
+	}
+	before := officeFrame(t, "roster/css-5p-before-one-left.jpg")
+	learn := func(img image.Image, i int, name string) {
+		t.Helper()
+		if _, err := c.GetOrCreatePlayer(name); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.AddTemplate(KindRosterName, name, boxHash(img, nameBoxes(img)[i])); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i, name := range four {
+		learn(seated, i, name)
+	}
+	learn(before, 2, "おつき")
+	w, err := NewWatcher(config.Default().Vision, c, t.TempDir(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := time.Date(2026, 11, 27, 0, 5, 10, 0, time.Local)
+	w.SetClock(func() time.Time { return at })
+	step := func(img image.Image, n int) {
+		for i := 0; i < n; i++ {
+			w.Process(img)
+			at = at.Add(time.Second)
+		}
+	}
+	step(before, 3)
+	step(seated, 2)
+	step(officeFrame(t, "roster/hud-4p.jpg"), 60)
+	step(officeFrame(t, "ready/ready-4p-b.jpg"), 4)
+	step(officeFrame(t, "roster/hud-4p.jpg"), 2)
+	w.Flush()
+	ms, _ := newestFirst(c)
+	if len(ms) != 1 {
+		t.Fatalf("recorded %d matches, want 1 (%s)", len(ms), w.Status().LastMessage)
+	}
+	ranks := []int{1, 4, 2, 3}
+	if len(ms[0].Entries) != 4 {
+		t.Fatalf("%d entries, want 4", len(ms[0].Entries))
+	}
+	for _, e := range ms[0].Entries {
+		if e.PlayerName != four[e.Port-1] || e.Rank != ranks[e.Port-1] {
+			t.Errorf("P%d: %s %d位, want %s %d位", e.Port, e.PlayerName, e.Rank, four[e.Port-1], ranks[e.Port-1])
+		}
+	}
+}
+
+// constantOCR reads every image as the same text.
+type constantOCR string
+
+func (constantOCR) Name() string                                        { return "constant" }
+func (o constantOCR) Recognize(image.Image) (string, error)             { return string(o), nil }
+func (o constantOCR) RecognizeLang(image.Image, string) (string, error) { return string(o), nil }
+
+// 2026-11-26 23:49 (#39): the results screen was up for one frame, its
+// panels still sliding in, the placement numerals standing over the tags.
+// はるか's panel, raised, read as a grey CPU panel and かねこ's tag, cut
+// short, matched ゆげどおしをまたあか's; the match was recorded as a CPU match
+// with ゆげどおしをまたあか in it. The select screen had all five right: a
+// column it names otherwise is taken from it unless OCR of the results tag
+// backs the results screen (here OCR reads はるか wherever it looks).
+func TestTheSelectScreenOverrulesATagReadOnASlidingPanel(t *testing.T) {
+	five := []string{"ソルト", "はるか", "おつき", "いけす", "かねこ"}
+	c, _ := core.Open(":memory:")
+	defer c.Close()
+	cfg := config.Default().Vision
+	results := officeFrame(t, "office/results-5p-sliding-in.jpg")
+	if err := Teach(c, cfg, officeFrame(t, "office/results-5p.jpg"), 5, "", nil, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	named := officeFrame(t, "roster/css-5p-named.jpg")
+	boxes := nameBoxes(named)
+	if len(boxes) != len(five) {
+		t.Fatalf("%d name boxes on the select screen, want %d", len(boxes), len(five))
+	}
+	for i, box := range boxes {
+		if _, err := c.GetOrCreatePlayer(five[i]); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.AddTemplate(KindRosterName, five[i], boxHash(named, box)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// the template かねこ's cut tag matched live
+	if _, err := c.GetOrCreatePlayer("ゆげどおしをまたあか"); err != nil {
+		t.Fatal(err)
+	}
+	det, err := NewDetector(cfg, c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, ok := det.Detect(Normalize(results))
+	if !ok {
+		t.Fatal("the results frame is not recognised")
+	}
+	if err := c.AddTemplate(KindName, "ゆげどおしをまたあか", r.Slots[4].NameHash); err != nil {
+		t.Fatal(err)
+	}
+	if !r.Slots[1].Placeholder {
+		t.Logf("はるか's raised panel no longer reads as a CPU (%s)", r.Key())
+	}
+	w, err := NewWatcher(cfg, c, t.TempDir(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.SetOCR(constantOCR("はるか"))
+	at := time.Date(2026, 11, 26, 23, 45, 11, 0, time.Local)
+	w.SetClock(func() time.Time { return at })
+	step := func(img image.Image, n int) {
+		for i := 0; i < n; i++ {
+			w.Process(img)
+			at = at.Add(time.Second)
+		}
+	}
+	step(officeFrame(t, "roster/css-5p-hovering.jpg"), 3)
+	step(named, 3)
+	step(officeFrame(t, "roster/css-5p-ready-to-fight.jpg"), 1)
+	step(officeFrame(t, "roster/hud-5p.jpg"), 60)
+	step(results, 1)
+	step(officeFrame(t, "ready/ready-5p.jpg"), 4)
+	step(officeFrame(t, "roster/hud-5p.jpg"), 2)
+	w.Flush()
+	ms, _ := newestFirst(c)
+	if len(ms) != 1 {
+		t.Fatalf("recorded %d matches, want 1 (%s)", len(ms), w.Status().LastMessage)
+	}
+	if !ms[0].Rated {
+		t.Error("recorded as a CPU match")
+	}
+	ranks := []int{1, 5, 4, 2, 3}
+	for _, e := range ms[0].Entries {
+		if e.PlayerName != five[e.Port-1] || e.Rank != ranks[e.Port-1] {
+			t.Errorf("P%d: %s %d位, want %s %d位", e.Port, e.PlayerName, e.Rank, five[e.Port-1], ranks[e.Port-1])
+		}
+	}
+}

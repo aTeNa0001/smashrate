@@ -220,6 +220,15 @@ func TestEditAndScopes(t *testing.T) {
 	if strings.Contains(rec.Body.String(), `<td class="n"><b>`) {
 		t.Fatal("ffa ranking should be empty")
 	}
+	// the default ranking is by player and fighter
+	if _, err := c.RecordMatch(core.MatchInput{Entries: []core.EntryInput{{Player: "A", Character: "mario", Team: 1, Rank: 1}, {Player: "B", Character: "link", Team: 2, Rank: 2}}}); err != nil {
+		t.Fatal(err)
+	}
+	rec = httptest.NewRecorder()
+	s.ServeHTTP(rec, httptest.NewRequest("GET", "/", nil))
+	if b := rec.Body.String(); !strings.Contains(b, "<th>キャラ</th>") || !strings.Contains(b, "<td>マリオ</td>") || !strings.Contains(b, "<td>リンク</td>") {
+		t.Fatalf("the default ranking shows no fighters:\n%s", b)
+	}
 }
 
 func TestPlayersAdminAndLearnPages(t *testing.T) {

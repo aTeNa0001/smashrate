@@ -377,6 +377,7 @@ type scopeOption struct {
 
 func (s *Server) scopeOptions() []scopeOption {
 	opts := []scopeOption{
+		{core.ScopeEveryChar, "キャラ別", false},
 		{core.ScopeOverall, "総合", false},
 		{core.ScopeMode(core.Mode1v1), "1on1", false},
 		{core.ScopeMode(core.ModeFFA), "乱闘", false},
@@ -392,7 +393,9 @@ func (s *Server) scopeOptions() []scopeOption {
 func (s *Server) index(w http.ResponseWriter, r *http.Request) {
 	scope := r.URL.Query().Get("scope")
 	if scope == "" {
-		scope = core.ScopeOverall
+		// each player's rating with each fighter they play (asked for on
+		// 2026-11-27); 総合 and the modes are a click away
+		scope = core.ScopeEveryChar
 	}
 	lb, err := s.core.Leaderboard(scope)
 	if err != nil {

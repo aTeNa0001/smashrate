@@ -933,7 +933,14 @@ type RatingRow struct {
 	Display int
 	Games   int
 	Wins    int
+	// Char is the character of a per-character row (ScopeEveryChar), its
+	// key and display name; "" otherwise
+	Char, CharName string
 }
+
+// ScopeEveryChar ranks every player's per-character ratings together: one
+// row per player and character they have played.
+const ScopeEveryChar = "chars"
 
 // WinRate in [0,1].
 func (r RatingRow) WinRate() float64 {
@@ -945,8 +952,12 @@ func (r RatingRow) WinRate() float64 {
 
 // Leaderboard returns players ranked by display rating in a scope.
 func (c *Core) Leaderboard(scope string) ([]RatingRow, error) {
-	rows, err := c.db.Query(`SELECT p.id, p.name, p.slack_id, s.mu, s.sigma, s.games, s.wins
-		FROM rating_states s JOIN players p ON p.id = s.player_id WHERE s.scope = ?`, scope)
+	where, arg := `s.scope = ?`, scope
+	if scope == ScopeEveryChar {
+		where, arg = `s.scope LIKE ?`, ScopeChar("%")
+	}
+	rows, err := c.db.Query(`SELECT p.id, p.name, p.slack_id, s.scope, s.mu, s.sigma, s.games, s.wins
+		FROM rating_states s JOIN players p ON p.id = s.player_id WHERE `+where, arg)
 	if err != nil {
 		return nil, err
 	}
@@ -954,8 +965,15 @@ func (c *Core) Leaderboard(scope string) ([]RatingRow, error) {
 	var out []RatingRow
 	for rows.Next() {
 		var r RatingRow
-		if err := rows.Scan(&r.Player.ID, &r.Player.Name, &r.Player.SlackID, &r.Rating.Mu, &r.Rating.Sigma, &r.Games, &r.Wins); err != nil {
+		var sc string
+		if err := rows.Scan(&r.Player.ID, &r.Player.Name, &r.Player.SlackID, &sc, &r.Rating.Mu, &r.Rating.Sigma, &r.Games, &r.Wins); err != nil {
 			return nil, err
+		}
+		if key, ok := strings.CutPrefix(sc, ScopeChar("")); ok && scope == ScopeEveryChar {
+			r.Char, r.CharName = key, key
+			if ch, ok := characters.Resolve(key); ok {
+				r.CharName = ch.NameJA
+			}
 		}
 		r.Display = r.Rating.Display()
 		out = append(out, r)
@@ -964,7 +982,10 @@ func (c *Core) Leaderboard(scope string) ([]RatingRow, error) {
 		if out[i].Display != out[j].Display {
 			return out[i].Display > out[j].Display
 		}
-		return out[i].Player.Name < out[j].Player.Name
+		if out[i].Player.Name != out[j].Player.Name {
+			return out[i].Player.Name < out[j].Player.Name
+		}
+		return out[i].Char < out[j].Char
 	})
 	return out, rows.Err()
 }

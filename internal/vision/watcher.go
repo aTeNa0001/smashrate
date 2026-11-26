@@ -326,6 +326,49 @@ func (w *Watcher) confirmTag(crops []image.Image) string {
 	return ""
 }
 
+// checkRoster settles a column whose results-screen tag (name, or a CPU
+// when placeholder) disagrees with the person the select screen named for
+// it. The tag is read again with OCR: a reading of the results' own name
+// keeps it; otherwise the select screen's person is taken, except that a
+// column whose tag read as a CPU becomes a person only when OCR reads that
+// person (a CPU on the select screen can be misread too). A column taken
+// for a CPU only for its panel's colour (no tag read) is the select
+// screen's person: that panel can be another one's colour while sliding in
+// or already flipped to the ready page (2026-11-27 #44: かねこ's, flipped,
+// recorded as a CPU). Without OCR the results screen's reading stands
+// otherwise.
+func (w *Watcher) checkRoster(s SlotReading, name string, placeholder bool, e RosterEntry, tagCrops []image.Image) (string, bool) {
+	if e.Name == "" || e.CPU || (!placeholder && name == e.Name) {
+		return name, placeholder
+	}
+	if placeholder && s.GreyPanel {
+		log.Printf("vision: P%d: the panel looks like a CPU's, the select screen had %q: taking %q", s.Port, e.Name, e.Name)
+		return e.Name, false
+	}
+	if w.ocr == nil {
+		return name, placeholder
+	}
+	alt := w.confirmTag(tagCrops)
+	results := name
+	if placeholder {
+		results = "a CPU"
+	}
+	switch {
+	case !placeholder && alt == name:
+		log.Printf("vision: P%d: the select screen had %q, the results tag reads %q: keeping %q", s.Port, e.Name, name, name)
+		return name, placeholder
+	case placeholder && alt != e.Name:
+		log.Printf("vision: P%d: the select screen had %q, the results show a CPU: keeping the CPU", s.Port, e.Name)
+		return name, placeholder
+	}
+	by := "the select screen"
+	if alt == e.Name {
+		by += " and OCR"
+	}
+	log.Printf("vision: P%d: the results read %s, %s %q: taking %q", s.Port, results, by, e.Name, e.Name)
+	return e.Name, false
+}
+
 // readChar OCRs the fighter-name caption and learns its hash. The isolated
 // ink variant reads the bold Latin captions best, so it is tried first.
 func (w *Watcher) readChar(crop image.Image, hash uint64) string {
@@ -956,16 +999,14 @@ func (w *Watcher) handleWith(img image.Image, samples []image.Image, r *Reading,
 		w.note("順位が読めなかったため記録していません。手動で `record` してください。")
 		return
 	}
-	// the roster, read only when a name is missing (it may OCR)
+	// The roster names every port too: it fills the names the results
+	// screen left unread and is checked against the ones it read (a tag on a
+	// panel still sliding in can be cut short or read as a grey CPU panel:
+	// 2026-11-26 #39 recorded はるか as a CPU and かねこ as someone else,
+	// while the select screen had both right).
 	var roster []RosterEntry
-	needRoster := r.Page == PageReady
-	for _, s := range r.Slots {
-		if s.Name == "" && !s.Placeholder {
-			needRoster = true
-		}
-	}
-	if needRoster && sel != nil && len(sel.frames) > 0 {
-		if roster = w.readRoster(sel.frames, sel.uncovered); len(roster) != len(r.Slots) {
+	if sel != nil && len(sel.frames) > 0 {
+		if roster = w.readRoster(sel.frames, sel.uncovered, len(r.Slots)); len(roster) != len(r.Slots) {
 			log.Printf("vision: the select screen showed %d players, the results %d: roster not used", len(roster), len(r.Slots))
 			roster = nil
 		}
@@ -1052,6 +1093,9 @@ func (w *Watcher) handleWith(img image.Image, samples []image.Image, r *Reading,
 			// unread here, but the select screen named this port
 			name, placeholder = roster[i].Name, roster[i].CPU
 		}
+		if roster != nil {
+			name, placeholder = w.checkRoster(s, name, placeholder, roster[i], tagCrops)
+		}
 		if s.NameWeak && name != "" && !placeholder {
 			// one frame's vote: if OCR of the settled tag names someone
 			// else, they are who it is (and their tag is learned)
@@ -1089,12 +1133,16 @@ func (w *Watcher) handleWith(img image.Image, samples []image.Image, r *Reading,
 		}
 		// Character: learned hash, else OCR of the caption (self-learning),
 		// else a crop for manual labelling.
+		// The caption is read before the select screen's fighter is taken:
+		// that one can be a fighter only hovered before the last pick
+		// (2026-11-26 #39: two Dededes as Ryu and Donkey Kong, the caption
+		// reading DEDEDE).
 		char := s.Char
-		if char == "" && roster != nil {
-			char = roster[i].Char
-		}
 		if char == "" {
 			char = w.readChar(Crop(img, charRect), s.CharHash)
+		}
+		if char == "" && roster != nil {
+			char = roster[i].Char
 		}
 		if char == "" {
 			id := w.stash(KindChar, s.CharHash, img, charRect)

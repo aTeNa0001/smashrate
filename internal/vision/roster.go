@@ -134,6 +134,7 @@ func findNameBoxes(img image.Image) (boxes []image.Rectangle, hidden []bool) {
 	if len(full) < 2 {
 		return nil, nil
 	}
+
 	// the spacing: the median of the steps between boxes, at their left and
 	// at their right edges. A box a cursor cuts short still counts as a box,
 	// but one of its edges is off (2026-11-26: 4P cut by 3P's cursor made the
@@ -169,6 +170,35 @@ func findNameBoxes(img image.Image) (boxes []image.Rectangle, hidden []bool) {
 		}
 		return n*4 >= bw
 	}
+	// An empty seat ("4P なし" between players) shows enough of an outline
+	// there to pass for a box under a cursor, but nothing is written in it:
+	// a name box holds text (a name or a default tag) even with a cursor
+	// over part of it. Counted as a box, it made the select screen one
+	// player more than the match and the roster went unused (2026-11-27
+	// 00:10 and 00:19: two 4-player matches seen only on the ready page were
+	// not recorded).
+	// With no outline at all it is flat panel there (one grey, measured
+	// 98-121), and is skipped too instead of ending the row as a hole
+	// (2026-11-27: 4P empty between 3P and 5P, the select screen refused
+	// for every match of the night).
+	seat := func(x0 int) (empty, flat bool) {
+		if x0 < 0 || x0+bw > w {
+			return false, false
+		}
+		y := (ref.top + ref.bottom) / 2
+		n, dark, lo, hi := 0, 0, 255, 0
+		for i := x0; i < x0+bw; i += 2 {
+			n++
+			l := luma(img, b.Min.X+i, y)
+			if l < 45 {
+				dark++
+			}
+			lo, hi = min(lo, l), max(hi, l)
+		}
+		return dark*100 < n*3, hi-lo <= 50
+	}
+	empty := func(x0 int) bool { e, _ := seat(x0); return e }
+	emptySeat := func(x0 int) bool { e, f := seat(x0); return e && f }
 	for x0 := ref.x0 - pitch*((ref.x0)/pitch); x0+bw <= w; x0 += pitch {
 		var found *run
 		for k := range full {
@@ -181,9 +211,13 @@ func findNameBoxes(img image.Image) (boxes []image.Rectangle, hidden []bool) {
 			x0 = found.x0 // the next one is a pitch from here: no drift
 			boxes = append(boxes, image.Rect(b.Min.X+found.x0, found.top, b.Min.X+found.x1, found.bottom))
 			hidden = append(hidden, false)
+		case shows(x0) && empty(x0):
+			// an empty seat: no player here, and not a hole either
 		case shows(x0):
 			boxes = append(boxes, image.Rect(b.Min.X+x0, ref.top, b.Min.X+x0+bw, ref.bottom))
 			hidden = append(hidden, true)
+		case len(boxes) > 0 && x0 < full[len(full)-1].x0 && emptySeat(x0):
+			// an empty seat without an outline: skipped, not a hole
 		case len(boxes) > 0 && x0 < full[len(full)-1].x0:
 			return nil, nil // a hole between boxes: not evenly spaced boxes
 		}
@@ -256,7 +290,12 @@ func resolveFighter(text string) string {
 // one of them is read from uncovered, by port: earlier frames that showed
 // it uncovered (a default tag read there is no answer: the name may have
 // been chosen since). Runs on the record worker: it may OCR.
-func (w *Watcher) readRoster(frames []image.Image, uncovered [][]image.Image) []RosterEntry {
+//
+// want, when not 0, is the match's player count: frames with that many
+// boxes are taken whatever most frames show (2026-11-27 00:10: おつき left
+// the select screen at its end, three of the four frames kept showed five
+// players, and a 4-player match went unrecorded).
+func (w *Watcher) readRoster(frames []image.Image, uncovered [][]image.Image, want int) []RosterEntry {
 	type seen struct {
 		img    image.Image
 		boxes  []image.Rectangle
@@ -273,6 +312,9 @@ func (w *Watcher) readRoster(frames []image.Image, uncovered [][]image.Image) []
 		if len(v) > most || (len(v) == most && k > n) {
 			n, most = k, len(v)
 		}
+	}
+	if len(byCount[want]) > 0 {
+		n = want
 	}
 	if n == 0 {
 		return nil
@@ -501,7 +543,9 @@ func (w *Watcher) keepSelect(dir string, s *selectShot) {
 }
 
 // ReadRoster reads the select screen in frames (the `vision roster` command).
-func (w *Watcher) ReadRoster(frames []image.Image) []RosterEntry { return w.readRoster(frames, nil) }
+func (w *Watcher) ReadRoster(frames []image.Image) []RosterEntry {
+	return w.readRoster(frames, nil, 0)
+}
 
 // SetClock replaces the watcher's clock (`vision simulate` replays saved
 // frames at their own times).
