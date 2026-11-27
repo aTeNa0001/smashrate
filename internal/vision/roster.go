@@ -68,9 +68,26 @@ func nameBoxes(img image.Image) []image.Rectangle {
 // findNameBoxes is nameBoxes, also telling which boxes were placed from
 // the spacing (partly hidden: their text is not to be read).
 func findNameBoxes(img image.Image) (boxes []image.Rectangle, hidden []bool) {
+	for _, dy := range nameBoxRows {
+		if boxes, hidden = findNameBoxesAt(img, dy); boxes != nil {
+			return boxes, hidden
+		}
+	}
+	return nil, nil
+}
+
+// nameBoxRows are the heights the name boxes are looked for at, as shifts
+// from where three to eight players' boxes sit. Two players get wider
+// panels and their boxes sit higher (top outline at 0.858, bottom at
+// 0.915; 2026-11-27 22:25-22:44: the select screen was never seen between
+// みね's and いけす's matches, and five of them went unrecorded).
+var nameBoxRows = []float64{0, -0.008}
+
+// findNameBoxesAt is findNameBoxes with the boxes' rows shifted by dy.
+func findNameBoxesAt(img image.Image, dy float64) (boxes []image.Rectangle, hidden []bool) {
 	b := img.Bounds()
 	w, h := b.Dx(), b.Dy()
-	at := func(f float64) int { return b.Min.Y + int(f*float64(h)) }
+	at := func(f float64) int { return b.Min.Y + int((f+dy)*float64(h)) }
 	light := func(x, y int) bool { return luma(img, x, y) > 165 }
 	darkIn := func(x int, from, to float64) (int, bool) {
 		for y := at(from); y <= at(to); y++ {

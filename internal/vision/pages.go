@@ -5,6 +5,7 @@ import (
 	"image"
 	"log"
 	"math/bits"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -80,13 +81,22 @@ func readyRankRegion(slot config.Slot) config.Region {
 // screenPage reports which page of layout's results screen img is, if any:
 // both the first panel's text and the full-width band must match a
 // template learned for that page of this layout.
-func (d *Detector) screenPage(img image.Image, layout config.Layout) (string, bool) {
+//
+// It runs for every layout on every frame, so the hashes are taken through
+// memo (one frame's hashes by region: the results and detail pages hash the
+// same regions, and every layout's ready page the same band), and the band
+// only once the panel has matched (2026-11-27: these hashes were half of
+// the capture loop's time, almost all of it on frames that match nothing).
+func (d *Detector) screenPage(img image.Image, layout config.Layout, memo whiteMemo) (string, bool) {
+	b := img.Bounds()
 	for _, page := range Pages {
 		want := pageLabel(layout, page)
-		ph, bh := pageHashes(img, layout, page)
+		s, bd := pageRegions(layout, page)
+		ph := memo.hash(img, Rect(b, s), 8, 8)
 		if label, _, ok := d.classify(KindScreen, ph, d.cfg.ScreenThreshold); !ok || label != want {
 			continue
 		}
+		bh := memo.hash(img, Rect(b, bd), 32, 2)
 		if label, _, ok := d.classify(KindBand, bh, d.cfg.BandThreshold); ok && label == want {
 			return page, true
 		}
@@ -94,9 +104,36 @@ func (d *Detector) screenPage(img image.Image, layout config.Layout) (string, bo
 	return "", false
 }
 
+// whiteMemo keeps one frame's WhiteHashes by region and grid.
+type whiteMemo map[whiteKey]uint64
+
+type whiteKey struct {
+	r          image.Rectangle
+	cols, rows int
+}
+
+func (m whiteMemo) hash(img image.Image, r image.Rectangle, cols, rows int) uint64 {
+	k := whiteKey{r, cols, rows}
+	if h, ok := m[k]; ok {
+		return h
+	}
+	h := WhiteHash(img, r, cols, rows)
+	m[k] = h
+	return h
+}
+
 // readRank reads the numeral in region r.
 func (d *Detector) readRank(img image.Image, r config.Region, sr *SlotReading) {
-	sig, ok := ocr.GlyphSignature(Crop(img, Rect(img.Bounds(), r)))
+	rect := Rect(img.Bounds(), r)
+	if !anyNumeralInk(img, rect) {
+		// nothing bright enough to be a numeral: what GlyphSignature would
+		// find too, without copying and labelling the crop (the dark frames
+		// between screens pass every ready column's test, and every column
+		// of every layout was read on each of them)
+		sr.RankDist = 64
+		return
+	}
+	sig, ok := ocr.GlyphSignature(Crop(img, rect))
 	if !ok {
 		sr.RankDist = 64
 		return
@@ -107,6 +144,25 @@ func (d *Detector) readRank(img image.Image, r config.Region, sr *SlotReading) {
 	if ok {
 		sr.Rank, _ = strconv.Atoi(lbl)
 	}
+}
+
+// anyNumeralInk reports whether r holds a pixel of numeral ink (bright,
+// not laurel green: ocr's isNumeralInk), looking at every third pixel. A
+// placement numeral is tens of pixels tall and wide, its strokes far wider
+// than three, so one is never missed.
+func anyNumeralInk(img image.Image, r image.Rectangle) bool {
+	for y := r.Min.Y; y < r.Max.Y; y += 3 {
+		for x := r.Min.X; x < r.Max.X; x += 3 {
+			cr, cg, cb := rgbAt(img, x, y)
+			if (299*int(cr)+587*int(cg)+114*int(cb))/1000 < 120 {
+				continue
+			}
+			if !(int(cg) > int(cr)*115/100 && int(cg) > int(cb)*3/2) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // readDroppingRank looks for a numeral that has not landed yet. On the
@@ -133,10 +189,52 @@ func (d *Detector) readDroppingRank(img image.Image, r config.Region, sr *SlotRe
 	}
 }
 
+// PageSelect names the character select screen for TeachPage.
+const PageSelect = "select"
+
+// teachSelect stores the select screen's name boxes as their players'
+// (existing players only; "" skips a box). For a tag OCR cannot read at
+// all: Windows OCR returns nothing for a lone character, and 「あ」's
+// matches went unrecorded all evening on 2026-11-27.
+func teachSelect(c *core.Core, img image.Image, names []string) error {
+	boxes, hidden := findNameBoxes(img)
+	if boxes == nil {
+		return fmt.Errorf("no name boxes: not the select screen")
+	}
+	if len(names) != len(boxes) {
+		return fmt.Errorf("%d name boxes, %d names given (one per box, \"\" to skip)", len(boxes), len(names))
+	}
+	players, err := c.Players()
+	if err != nil {
+		return err
+	}
+	for i, n := range names {
+		n = strings.TrimSpace(n)
+		if n == "" {
+			continue
+		}
+		if hidden[i] {
+			return fmt.Errorf("box %d is under a cursor: take a frame where it shows", i+1)
+		}
+		if !slices.ContainsFunc(players, func(p core.Player) bool { return p.Name == n }) {
+			return fmt.Errorf("no player %q (register them first)", n)
+		}
+		if err := c.AddTemplate(KindRosterName, n, boxHash(img, boxes[i])); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // TeachPage registers a page of a layout's results screen from a known
 // frame (see Teach for the arguments). The ready page teaches the screen
 // and the numerals; the detail page the screen, captions and name tags.
+// The select screen (page "select") teaches the name boxes, left to right,
+// as names' players.
 func TeachPage(c *core.Core, cfg config.VisionConfig, img image.Image, players int, mode, page string, chars, ranks, names []string) error {
+	if page == PageSelect {
+		return teachSelect(c, img, names)
+	}
 	layout, ok := cfg.Layout(players, mode)
 	if !ok {
 		return fmt.Errorf("no layout for %d players (mode %q)", players, mode)

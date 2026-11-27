@@ -67,6 +67,9 @@ Commands:
                               characters, placements and name tags are then learned automatically.
                               Team battles need nothing extra: tied placements mean one team.
                               Optional: -chars a,b -ranks 1,2 -names Taro,Hanako to pre-teach them.
+  vision teach -image f -page select -names a,,c
+                              learn the select screen's name boxes (left to right, "" skips one)
+                              as those players: for a tag OCR cannot read (a one-letter name)
   vision test -image f [-ocr] run the detector on a screenshot and print what it sees (-ocr: also what OCR reads)
   vision replay [dir ...]       replay saved appearances (data/bursts) through the detector; no recording
   vision ocr -image f         run the name-tag OCR engine on an image and print the text
@@ -504,7 +507,7 @@ func visionCmd(cfg config.Config, c *core.Core, args []string) error {
 	scale := fs.Int("scale", 0, "regions: also write up_*.png crops enlarged by this factor (what the OCR engine sees)")
 	withOCR := fs.Bool("ocr", false, "test: also run the OCR engine on each column's name tag and caption and print what it reads")
 	winner := fs.Int("winner", 0, "regions: column (1-based) of the 1st-place panel, whose caption/tag regions are shifted down")
-	page := fs.String("page", vision.PageResults, "teach: which page of the results screen the image shows: results, detail (落とした数...) or ready (READY FOR THE NEXT BATTLE)")
+	page := fs.String("page", vision.PageResults, "teach: which page of the results screen the image shows: results, detail (落とした数...) or ready (READY FOR THE NEXT BATTLE); select: the character select screen's name boxes")
 	from := fs.String("from", "", "relabel: the current label, e.g. results:8")
 	to := fs.String("to", "", "relabel: the new label, e.g. detail:8")
 	since := fs.String("since", "", "relabel: only templates learned at or after this time (RFC3339)")

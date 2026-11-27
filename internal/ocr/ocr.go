@@ -304,10 +304,20 @@ func isolateNumeral(img image.Image) (*image.Gray, bool) {
 	ink := make([]bool, w*h)
 	coloured := make([]bool, w*h)
 	dark := make([]bool, w*h)
+	// the crops handed in are opaque RGBA: read their bytes directly (the
+	// colour interface allocated per pixel; this runs on many columns of
+	// many frames)
+	rgba, _ := img.(*image.RGBA)
 	for y := 0; y < h; y++ {
 		for x := 0; x < w; x++ {
-			r, g, bl, _ := img.At(b.Min.X+x, b.Min.Y+y).RGBA()
-			r8, g8, b8 := uint8(r>>8), uint8(g>>8), uint8(bl>>8)
+			var r8, g8, b8 uint8
+			if rgba != nil && rgba.Pix[rgba.PixOffset(b.Min.X+x, b.Min.Y+y)+3] == 255 {
+				i := rgba.PixOffset(b.Min.X+x, b.Min.Y+y)
+				r8, g8, b8 = rgba.Pix[i], rgba.Pix[i+1], rgba.Pix[i+2]
+			} else {
+				r, g, bl, _ := img.At(b.Min.X+x, b.Min.Y+y).RGBA()
+				r8, g8, b8 = uint8(r>>8), uint8(g>>8), uint8(bl>>8)
+			}
 			ink[y*w+x] = isNumeralInk(r8, g8, b8)
 			coloured[y*w+x] = isNumeralColour(r8, g8, b8)
 			// the outline is black but anti-aliased, and 1st place's laurels

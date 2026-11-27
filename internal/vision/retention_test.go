@@ -7,32 +7,6 @@ import (
 	"time"
 )
 
-// After an appearance, what the screen shows next is saved under the
-// burst's tail/ for tailFor at tailEvery, whatever it is, and replay still
-// sees only the appearance's own frames.
-func TestTheScreenAfterAnAppearanceIsKept(t *testing.T) {
-	_, w, f1, _ := setupBurst(t, 250*time.Millisecond)
-	w.Process(f1)
-	w.Process(f1)
-	gone(w)                    // recorded; the tail starts
-	for i := 0; i < 200; i++ { // 50 s of other screens at 250 ms a frame
-		w.Process(noise())
-	}
-	dirs, _ := filepath.Glob(filepath.Join(w.dataDir, "bursts", "*"))
-	if len(dirs) != 1 {
-		t.Fatalf("bursts: %v", dirs)
-	}
-	tails, _ := filepath.Glob(filepath.Join(dirs[0], "tail", "*.jpg"))
-	want := int(tailFor / tailEvery)
-	if len(tails) < want-2 || len(tails) > want+2 {
-		t.Fatalf("tail frames: %d, want about %d (%s every %s)", len(tails), want, tailFor, tailEvery)
-	}
-	frames, err := BurstFrames(dirs[0])
-	if err != nil || len(frames) != 2 {
-		t.Fatalf("replay frames: %v %v; the tail must not be replayed", frames, err)
-	}
-}
-
 // Bursts go when they are older than the age limit or the total is over
 // the size limit, oldest first, but the newest `keep` always stay.
 func TestPruneBurstDirs(t *testing.T) {

@@ -282,8 +282,9 @@ func (d *Detector) ScreenMatches(img image.Image) []ScreenMatch {
 // a results screen. Unknown characters/ranks are left zero.
 func (d *Detector) Detect(img image.Image) (*Reading, bool) {
 	b := img.Bounds()
+	memo := whiteMemo{}
 	for _, layout := range d.cfg.Layouts {
-		page, ok := d.screenPage(img, layout)
+		page, ok := d.screenPage(img, layout, memo)
 		if !ok {
 			continue
 		}

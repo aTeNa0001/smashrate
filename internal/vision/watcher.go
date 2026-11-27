@@ -38,30 +38,29 @@ type Watcher struct {
 	dataDir  string
 	lastRing time.Time // when the ring buffer last took a frame (see bursts.go)
 	ringN    int
-	tail     *tail // the screen saved after an appearance (see bursts.go)
 	// the record worker (see record): async is set by Run and RunLoop
 	async       bool
 	workerOnce  sync.Once
 	jobs        chan *recordJob
 	pendingJobs sync.WaitGroup
-	// the shadow pipeline (see shadow.go): victoryAt/Dir on the capture
-	// loop, kitStart on the record worker, the rest under mu
+	// the shadow pipeline (see shadow.go): victoryAt on the capture loop,
+	// kitStart on the record worker, the rest under mu
 	victoryAt      time.Time
-	victoryDir     string
 	kitStart       time.Time
 	jobDir         string // the burst folder of the vote the worker is on
 	lastRecordedAt time.Time
 	lastRecordedID int64
 	kitVictoryAt   time.Time
-	kitVictoryDir  string
-	// victory screen capture (see victory.go)
-	vFrames  int
-	vcap     *victoryCapture
-	vOnce    sync.Once
-	vq       chan victoryJob
-	vDropped int
-	notify   func(string)
-	ocr      ocr.Engine // nil = disabled
+	// the victory screen (see victory.go)
+	vFrames int
+	vSeen   time.Time // when it was last seen
+	// the background writer (ring, results frames): see background
+	bgOnce    sync.Once
+	bg        chan func()
+	bgDropped int
+	bgPending sync.WaitGroup
+	notify    func(string)
+	ocr       ocr.Engine // nil = disabled
 
 	mu         sync.Mutex
 	pending    map[string]pendingCrop
@@ -308,8 +307,15 @@ func (w *Watcher) readTagAs(kind string, crops []image.Image, hashes []uint64, n
 // names, "" if it names nobody known (or OCR is off). It never creates a
 // player: it only checks a name the vote already gave.
 func (w *Watcher) confirmTag(crops []image.Image) string {
+	m, _ := w.confirmTagRead(crops)
+	return m
+}
+
+// confirmTagRead is confirmTag, also telling whether OCR read any text at
+// all on the tag.
+func (w *Watcher) confirmTagRead(crops []image.Image) (match string, read bool) {
 	if w.ocr == nil {
-		return ""
+		return "", false
 	}
 	players, _ := w.core.Players()
 	names := make([]string, 0, len(players))
@@ -318,12 +324,16 @@ func (w *Watcher) confirmTag(crops []image.Image) string {
 	}
 	for _, crop := range crops {
 		for _, v := range ocr.Variants(crop) {
-			if m := ocr.MatchName(ocr.NormalizeName(w.recognize(v)), names); m != "" {
-				return m
+			text := ocr.NormalizeName(w.recognize(v))
+			if text != "" {
+				read = true
+			}
+			if m := ocr.MatchName(text, names); m != "" {
+				return m, true
 			}
 		}
 	}
-	return ""
+	return "", read
 }
 
 // checkRoster settles a column whose results-screen tag (name, or a CPU
@@ -348,16 +358,22 @@ func (w *Watcher) checkRoster(s SlotReading, name string, placeholder bool, e Ro
 	if w.ocr == nil {
 		return name, placeholder
 	}
-	alt := w.confirmTag(tagCrops)
+	alt, read := w.confirmTagRead(tagCrops)
 	results := name
 	if placeholder {
 		results = "a CPU"
 	}
 	switch {
-	case !placeholder && alt == name:
+	case !placeholder && name != "" && alt == name:
+		// (an unread tag, name "", is the select screen's person: OCR
+		// reading nothing there either is no reason to drop them)
 		log.Printf("vision: P%d: the select screen had %q, the results tag reads %q: keeping %q", s.Port, e.Name, name, name)
 		return name, placeholder
-	case placeholder && alt != e.Name:
+	case placeholder && alt != e.Name && read:
+		// (a CPU's tag reads as text, "CPU" or "コンピューター"; one OCR
+		// reads nothing on is a tag it cannot read, 「あ」 on 2026-11-27,
+		// whose near-empty tag passed for a CPU's: the select screen's
+		// person)
 		log.Printf("vision: P%d: the select screen had %q, the results show a CPU: keeping the CPU", s.Port, e.Name)
 		return name, placeholder
 	}
@@ -565,6 +581,10 @@ func (w *Watcher) RunLoop(ctx context.Context, open func() (FrameSource, error))
 		src.Close()
 		src = nil
 		w.Flush()
+		if w.bgDropped > 0 {
+			log.Printf("vision: %d frame writes (ring, results frames) dropped: the writer was behind", w.bgDropped)
+			w.bgDropped = 0
+		}
 		if ctx.Err() != nil {
 			return
 		}
@@ -679,7 +699,6 @@ func (w *Watcher) Process(img image.Image) {
 	w.stats.LastFrameAt = now
 	w.mu.Unlock()
 	w.ring(img, now)
-	w.saveTail(img, now)
 	w.watchForMiss(now, w.victory(img, now))
 	if w.lastChange.IsZero() || Hamming(h, w.lastHash) > changedBits {
 		w.lastHash, w.lastChange = h, now
@@ -748,9 +767,6 @@ func (w *Watcher) Flush() {
 	if !b.recorded {
 		w.record(b)
 	}
-	// keep what the screen shows next (detail and ready pages, half-flipped
-	// panels), measured from now: recording may have taken a while
-	w.startTail(b, w.now())
 }
 
 // record stores the burst's most frequent reading (the latest on a tie),
@@ -821,7 +837,11 @@ func (w *Watcher) runRecord(j *recordJob) {
 }
 
 // Drain waits until every vote handed to the record worker is recorded.
-func (w *Watcher) Drain() { w.pendingJobs.Wait() }
+// The background writes (ring, burst frames) are waited for too.
+func (w *Watcher) Drain() {
+	w.pendingJobs.Wait()
+	w.bgPending.Wait()
+}
 
 // playedEnough is how long a moving picture (other than the results
 // screen) must be seen after a match is recorded before the same result
@@ -1024,7 +1044,6 @@ func (w *Watcher) handleWith(img image.Image, samples []image.Image, r *Reading,
 		w.note(fmt.Sprintf("試合の順位（%d 人）は読めましたが、リザルト画面が飛ばされ、試合前のキャラ選択画面も読めなかったため、誰が何Pか分からず記録していません。手動で `record` してください。", len(r.Slots)))
 		return
 	}
-	w.keepFrame(img)
 	layout := r.Layout
 	var in core.MatchInput
 	in.Source = "vision"
@@ -1429,29 +1448,6 @@ func (w *Watcher) TeachScreen(players int, mode string) error {
 	}
 	w.forgetLastSeen()
 	return w.det.Reload(w.core)
-}
-
-// keepFrame saves the frame a results screen was read from under
-// data/frames (the newest 40 are kept), so a wrong reading can be looked
-// at afterwards without asking anyone to stop on the screen again.
-func (w *Watcher) keepFrame(img image.Image) {
-	dir := filepath.Join(w.dataDir, "frames")
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return
-	}
-	if err := SavePNG(filepath.Join(dir, w.now().Format("20060102-150405")+".png"), img); err != nil {
-		log.Printf("vision: keep frame: %v", err)
-		return
-	}
-	names, err := filepath.Glob(filepath.Join(dir, "*.png"))
-	if err != nil {
-		return
-	}
-	sort.Strings(names)
-	for len(names) > 40 {
-		_ = os.Remove(names[0])
-		names = names[1:]
-	}
 }
 
 // sampleFrames is the frame a reading was taken from followed by the other

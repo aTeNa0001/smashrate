@@ -71,8 +71,8 @@ func TestARecordedMatchLeavesAKit(t *testing.T) {
 	if meta.Players != 2 || len(meta.Slots) != 2 || meta.Slots[0].Name != "Taro" || meta.Slots[0].Rank != 1 || meta.Slots[1].Name != "Hanako" || meta.Slots[1].Char != "link" {
 		t.Fatalf("kit meta: %+v", meta)
 	}
-	if meta.VictoryDir == "" {
-		t.Fatal("the kit should point at the victory capture")
+	if meta.VictoryAt.IsZero() {
+		t.Fatal("the kit should tell when the victory screen was seen")
 	}
 	if len(meta.Gameplay) < 3 || len(meta.Gameplay) > 5 {
 		t.Fatalf("gameplay frames: %v (40 s before, one every %s)", meta.Gameplay, kitEvery)

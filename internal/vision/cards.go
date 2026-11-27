@@ -90,17 +90,21 @@ func (d *Detector) detectCardsOf(img image.Image, n int) (*Reading, bool) {
 	unread := 0
 	// the cheap checks first, on every card: this runs on every frame, and
 	// reading the numerals (most of its cost) is wasted on gameplay
+	// (the band's colour, sampled every third pixel, before the caption,
+	// which reads every pixel of its region: both must hold)
 	greys := make([]bool, len(slots))
 	for i, c := range slots {
-		// a caption: white text in the black strip above the band
-		if _, ok := whiteBox(img, Rect(b, c.Char)); !ok {
-			return nil, false
-		}
 		grey, ok := cardBand(img, Rect(b, c.Band))
 		if !ok {
 			return nil, false
 		}
 		greys[i] = grey
+	}
+	for _, c := range slots {
+		// a caption: white text in the black strip above the band
+		if _, ok := whiteBox(img, Rect(b, c.Char)); !ok {
+			return nil, false
+		}
 	}
 	for i, c := range slots {
 		sr := SlotReading{Port: layout.Slots[i].Port, CaptionTop: -1}

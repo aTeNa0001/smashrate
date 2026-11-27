@@ -84,6 +84,23 @@ func clamp8(v int) uint8 {
 	return uint8(v)
 }
 
+// yuyvOf returns the board frame under img (seen through its border or
+// not), or nil when img is another kind of image.
+func yuyvOf(img image.Image) *YUYV {
+	if f, ok := img.(*framed); ok {
+		img = f.img
+	}
+	p, _ := img.(*YUYV)
+	return p
+}
+
+// white reports whether the board pixel at (x, y) is near-white (all of
+// R, G and B above 200), as rgbAt would see it.
+func (p *YUYV) white(x, y int) bool {
+	r, g, b := p.RGBAt(x, y)
+	return r > 200 && g > 200 && b > 200
+}
+
 // rgbSampler is implemented by frame types that can hand out a pixel's RGB
 // without boxing a color.Color; the hash functions use it to avoid an
 // allocation per sampled pixel.
@@ -91,9 +108,17 @@ type rgbSampler interface {
 	RGBAt(x, y int) (r, g, b uint8)
 }
 
-// rgbAt reads one pixel through the fastest path the image offers.
+// rgbAt reads one pixel through the fastest path the image offers. The
+// board's frames come as a framed YUYV (the picture inside the border):
+// that case is unwrapped here rather than through two interface calls per
+// pixel, the biggest single cost of the capture loop (measured 2026-11-27).
 func rgbAt(img image.Image, x, y int) (r, g, b uint8) {
+	if f, ok := img.(*framed); ok {
+		img = f.img
+	}
 	switch p := img.(type) {
+	case *YUYV:
+		return p.RGBAt(x, y)
 	case *image.RGBA:
 		i := p.PixOffset(x, y)
 		return p.Pix[i], p.Pix[i+1], p.Pix[i+2]

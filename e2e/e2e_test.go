@@ -242,7 +242,9 @@ func TestMemberJourney(t *testing.T) {
 	if len(lb) != 4 || lb[0].Name != "Taro" || lb[0].Games != 4 || lb[0].Wins != 3 {
 		t.Fatalf("leaderboard: %+v", lb)
 	}
-	index := a.get("/").body
+	// (the page opens on ratings by fighter since 2026-11-27: 総合 is the
+	// API's default)
+	index := a.get("/?scope=overall").body
 	pos := func(name string) int { return strings.Index(index, name) }
 	for i := 1; i < len(lb); i++ {
 		if pos(lb[i-1].Name) < 0 || pos(lb[i-1].Name) > pos(lb[i].Name) {

@@ -20,10 +20,9 @@ import (
 
 // They are kept long (30 days, within 15 GB, and never fewer than the
 // newest 40), because they are what a miss is investigated from days later.
-// After each appearance, tailFor more of the screen is saved under its
-// tail/ directory whatever it shows: the detail and ready pages, and pages
-// that only some players have flipped, are what a later fix needs, and the
-// detector does not recognise those.
+// (Until 2026-11-27 the 20 s after each appearance were saved too, under
+// its tail/: the ready and detail pages are recognised and saved as
+// appearances of their own now, and the ring keeps the rest.)
 const (
 	burstKeepDirs   = 40                  // newest appearances always kept
 	burstKeepAge    = 30 * 24 * time.Hour // older ones go
@@ -31,48 +30,7 @@ const (
 	burstDenseUntil = 60                  // every frame is saved up to here ...
 	burstEvery      = 5                   // ... then every n-th
 	burstMaxFrames  = 150                 // and no more than this many
-	tailFor         = 20 * time.Second    // after the appearance ...
-	tailEvery       = 500 * time.Millisecond
 )
-
-// tail is the stretch of screen saved after an appearance.
-type tail struct {
-	dir   string
-	until time.Time
-	last  time.Time
-	n     int
-}
-
-// startTail begins saving the screen after appearance b.
-func (w *Watcher) startTail(b *burst, now time.Time) {
-	dir := w.burstDir(b)
-	if dir == "" {
-		return
-	}
-	w.tail = &tail{dir: filepath.Join(dir, "tail"), until: now.Add(tailFor)}
-}
-
-// saveTail stores the frame if a tail is being saved and it is time for one.
-func (w *Watcher) saveTail(img image.Image, now time.Time) {
-	t := w.tail
-	if t == nil {
-		return
-	}
-	if now.After(t.until) {
-		w.tail = nil
-		return
-	}
-	if !t.last.IsZero() && now.Sub(t.last) < tailEvery {
-		return
-	}
-	t.last = now
-	if err := os.MkdirAll(t.dir, 0o755); err != nil {
-		w.tail = nil
-		return
-	}
-	t.n++
-	_ = writeJPEG(filepath.Join(t.dir, fmt.Sprintf("%03d-%s.jpg", t.n, time.Now().Format("150405.000"))), asRGBA(img), 80)
-}
 
 // burstDir is where this appearance's frames go; "" when bursts are not kept.
 func (w *Watcher) burstDir(b *burst) string {
@@ -104,17 +62,21 @@ func (w *Watcher) saveBurstFrame(b *burst, n int, img image.Image, r *Reading) {
 		return
 	}
 	name := fmt.Sprintf("%03d.jpg", n)
-	f, err := os.Create(filepath.Join(dir, name))
-	if err != nil {
-		return
-	}
-	err = jpeg.Encode(f, toRGBA(img), &jpeg.Options{Quality: 85})
-	f.Close()
-	if err != nil {
-		return
-	}
+	line := fmt.Sprintf("%s %s", name, r.Key())
 	b.saved++
-	w.burstLog(b, fmt.Sprintf("%s %s", name, r.Key()))
+	// encoded off the capture loop like the ring (see background); the
+	// log line goes with the file, so the two stay in order
+	w.background(func() {
+		f, err := os.Create(filepath.Join(dir, name))
+		if err != nil {
+			return
+		}
+		err = jpeg.Encode(f, toRGBA(img), &jpeg.Options{Quality: 85})
+		f.Close()
+		if err == nil {
+			burstLogDir(dir, line)
+		}
+	})
 }
 
 // burstLog appends a line to the appearance's log.
@@ -247,31 +209,66 @@ const (
 	ringKeep  = 3 * 60 * 60 // 3 hours
 )
 
+// The JPEG is encoded on the background writer when the watcher runs live
+// (a 1080p encode held up the capture loop once a second: a tenth of its
+// time, measured 2026-11-27); a frame is never written to after it is
+// handed out, so it can be encoded later.
 func (w *Watcher) ring(img image.Image, now time.Time) {
 	if w.dataDir == "" || now.Sub(w.lastRing) < ringEvery {
 		return
 	}
 	w.lastRing = now
 	dir := filepath.Join(w.dataDir, "ring")
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return
-	}
-	f, err := os.Create(filepath.Join(dir, now.Format("20060102-150405")+".jpg"))
-	if err != nil {
-		return
-	}
-	_ = jpeg.Encode(f, toRGBA(img), &jpeg.Options{Quality: 80})
-	f.Close()
+	path := filepath.Join(dir, now.Format("20060102-150405")+".jpg")
 	w.ringN++
-	if w.ringN%20 == 0 {
-		names, _ := filepath.Glob(filepath.Join(dir, "*.jpg"))
-		sort.Strings(names)
-		for len(names) > ringKeep {
-			_ = os.Remove(names[0])
-			names = names[1:]
+	prune := w.ringN%20 == 0
+	w.background(func() {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return
 		}
+		_ = writeJPEG(path, toRGBA(img), 80)
+		if prune {
+			names, _ := filepath.Glob(filepath.Join(dir, "*.jpg"))
+			sort.Strings(names)
+			for len(names) > ringKeep {
+				_ = os.Remove(names[0])
+				names = names[1:]
+			}
+		}
+	})
+}
+
+// background runs a write off the capture loop when the watcher runs live,
+// on one goroutine in the order handed in; a write the goroutine cannot
+// take at once is dropped rather than waited for. In tests (no worker) it
+// runs at once.
+func (w *Watcher) background(job func()) {
+	if !w.async {
+		job()
+		return
+	}
+	w.bgOnce.Do(func() {
+		w.bg = make(chan func(), backgroundQueue)
+		go func() {
+			for j := range w.bg {
+				j()
+				w.bgPending.Done()
+			}
+		}()
+	})
+	w.bgPending.Add(1)
+	select {
+	case w.bg <- job:
+	default:
+		w.bgPending.Done()
+		w.bgDropped++
 	}
 }
+
+// backgroundQueue is how many writes may wait for the background writer:
+// a results screen hands it every frame for a while, and each waiting job
+// holds a frame (4 MB at 1080p).
+const backgroundQueue = 16
 
 // keepEvidence stores the results screen a match was read from under
 // data/evidence/<match id>.jpg, with a quarter-size thumbnail for the

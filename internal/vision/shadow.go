@@ -37,24 +37,25 @@ const (
 	kitKeepByte = 10 << 30
 )
 
-// watchForMiss is called on the capture loop with the time of a new
-// victory screen (zero when there is none) and checks an earlier one.
-func (w *Watcher) watchForMiss(now time.Time, victoryDir string) {
+// watchForMiss is called on the capture loop, victory true on the frame a
+// new victory screen was first seen, and checks an earlier one.
+func (w *Watcher) watchForMiss(now time.Time, victory bool) {
 	if !w.victoryAt.IsZero() && w.burst == nil && now.Sub(w.victoryAt) >= missAfter {
 		w.mu.Lock()
 		rec, id := w.lastRecordedAt, w.lastRecordedID
 		w.mu.Unlock()
+		at := w.victoryAt.Format("20060102-150405")
 		if rec.Before(w.victoryAt) {
-			w.note(fmt.Sprintf("試合の終了（勝者画面 %s）を検出しましたが、%d 秒以内に試合を記録できませんでした。リザルト画面が読めなかったか飛ばされた可能性があります。保存した画面: %s",
-				w.victoryAt.Format("15:04:05"), int(missAfter/time.Second), w.victoryDir))
-			w.shadowLog(fmt.Sprintf("victory=%s recorded=none", filepath.Base(w.victoryDir)))
+			w.note(fmt.Sprintf("試合の終了（勝者画面 %s）を検出しましたが、%d 秒以内に試合を記録できませんでした。リザルト画面が読めなかったか飛ばされた可能性があります。その前後の画面は data/ring に 3 時間残っています。",
+				w.victoryAt.Format("15:04:05"), int(missAfter/time.Second)))
+			w.shadowLog(fmt.Sprintf("victory=%s recorded=none", at))
 		} else {
-			w.shadowLog(fmt.Sprintf("victory=%s recorded=%d", filepath.Base(w.victoryDir), id))
+			w.shadowLog(fmt.Sprintf("victory=%s recorded=%d", at, id))
 		}
-		w.victoryAt, w.victoryDir = time.Time{}, ""
+		w.victoryAt = time.Time{}
 	}
-	if victoryDir != "" && w.victoryAt.IsZero() {
-		w.victoryAt, w.victoryDir = now, victoryDir
+	if victory && w.victoryAt.IsZero() {
+		w.victoryAt = now
 	}
 }
 
@@ -80,13 +81,13 @@ type kitSlot struct {
 }
 
 type kitMeta struct {
-	Match      int64     `json:"match"`
-	Players    int       `json:"players"`
-	Mode       string    `json:"mode"`
-	ResultsAt  time.Time `json:"results_at"`
-	VictoryDir string    `json:"victory_dir,omitempty"`
-	Slots      []kitSlot `json:"slots"`
-	Gameplay   []string  `json:"gameplay"`
+	Match     int64     `json:"match"`
+	Players   int       `json:"players"`
+	Mode      string    `json:"mode"`
+	ResultsAt time.Time `json:"results_at"`
+	VictoryAt time.Time `json:"victory_at,omitempty"`
+	Slots     []kitSlot `json:"slots"`
+	Gameplay  []string  `json:"gameplay"`
 }
 
 // matchRecorded is called by the record worker after a match is stored.
@@ -112,9 +113,7 @@ func (w *Watcher) matchRecorded(m *core.Match, r *Reading, resultsAt time.Time) 
 		e := byPort[s.Port]
 		meta.Slots = append(meta.Slots, kitSlot{Port: s.Port, Name: e.PlayerName, CPU: e.CPU, Char: e.Character, Rank: e.Rank})
 	}
-	if v := w.victoryDirNear(resultsAt); v != "" {
-		meta.VictoryDir = v
-	}
+	meta.VictoryAt = w.victoryNear(resultsAt)
 	meta.Gameplay = copyRing(filepath.Join(w.dataDir, "ring"), dir, resultsAt.Add(-kitWindow), resultsAt.Add(-3*time.Second), kitEvery)
 	if b, err := json.MarshalIndent(meta, "", " "); err == nil {
 		_ = os.WriteFile(filepath.Join(dir, "meta.json"), b, 0o644)
@@ -122,14 +121,15 @@ func (w *Watcher) matchRecorded(m *core.Match, r *Reading, resultsAt time.Time) 
 	pruneBurstDirs(root, time.Now(), kitKeepDirs, 1<<62, kitKeepByte)
 }
 
-// victoryDirNear is the victory capture that started shortly before t.
-func (w *Watcher) victoryDirNear(t time.Time) string {
+// victoryNear is when the victory screen seen shortly before t appeared
+// (zero when none was).
+func (w *Watcher) victoryNear(t time.Time) time.Time {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if w.kitVictoryDir != "" && !w.kitVictoryAt.After(t) && t.Sub(w.kitVictoryAt) < missAfter {
-		return filepath.Base(w.kitVictoryDir)
+	if !w.kitVictoryAt.IsZero() && !w.kitVictoryAt.After(t) && t.Sub(w.kitVictoryAt) < missAfter {
+		return w.kitVictoryAt
 	}
-	return ""
+	return time.Time{}
 }
 
 // copyRing copies the ring frames taken between from and to, at most one

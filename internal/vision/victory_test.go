@@ -1,7 +1,6 @@
 package vision
 
 import (
-	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -47,67 +46,33 @@ func TestVictoryScreenIsRecognised(t *testing.T) {
 	}
 }
 
-// While the victory screen is up and for victoryAfter after it, frames are
-// saved under data/victory/<time>/ without holding up the watcher; then
-// saving stops.
-func TestFramesAfterTheVictoryScreenAreSaved(t *testing.T) {
+// A victory screen is noticed once however long it stays up, and nothing
+// is saved for it any more (2026-11-27: the every-frame captures under
+// data/victory were dropped).
+func TestAVictoryScreenIsOneSightingAndSavesNothing(t *testing.T) {
 	_, w, _, _ := setupBurst(t, 100*time.Millisecond)
 	v, err := OpenFiles(filepath.Join("testdata", "victory", "victory-7p-purin.jpg")).Next()
 	if err != nil {
 		t.Fatal(err)
 	}
-	for i := 0; i < 15; i++ { // 1.5 s of the victory screen
-		w.Process(v)
-	}
-	for i := 0; i < 120; i++ { // 12 s of something else
-		w.Process(noise())
-	}
-	dirs, _ := filepath.Glob(filepath.Join(w.dataDir, "victory", "*"))
-	if len(dirs) != 1 {
-		t.Fatalf("captures: %v", dirs)
-	}
-	// the writer runs on its own goroutine: wait for it to drain
-	var n int
-	for i := 0; i < 100; i++ {
-		files, _ := filepath.Glob(filepath.Join(dirs[0], "*.jpg"))
-		if len(files) == n && n > 0 {
-			break
-		}
-		n = len(files)
-		time.Sleep(50 * time.Millisecond)
-	}
-	// from the first check (3rd frame) to 6 s after the last victory frame
-	saved := n + w.vDropped
-	if saved < 60 || saved > 80 {
-		t.Fatalf("frames taken: %d (written %d, dropped %d), want about 73", saved, n, w.vDropped)
-	}
-	if w.vcap != nil {
-		t.Fatal("the capture should have ended")
-	}
-	if fi, err := os.Stat(dirs[0]); err != nil || !fi.IsDir() {
-		t.Fatal("capture directory missing")
-	}
-}
-
-// A victory screen left up for longer than one capture holds (75 s live)
-// is one capture, not a new one every victoryMaxFrames.
-func TestALongVictoryScreenIsOneCapture(t *testing.T) {
-	_, w, _, _ := setupBurst(t, 50*time.Millisecond)
-	v, err := OpenFiles(filepath.Join("testdata", "victory", "victory-7p-purin.jpg")).Next()
-	if err != nil {
-		t.Fatal(err)
-	}
-	// half size, as a victory capture stores it: cheaper (900 frames under
-	// -race), and the screen must be recognised at that size too
+	// half size: cheaper under -race, and recognised at that size too
 	v = halfSize(v)
-	for i := 0; i < victoryMaxFrames+300; i++ {
+	starts := 0
+	var seen time.Time
+	for i := 0; i < 900; i++ { // 90 s of the victory screen
 		w.Process(v)
+		w.mu.Lock()
+		at := w.kitVictoryAt
+		w.mu.Unlock()
+		if at != seen {
+			starts++
+			seen = at
+		}
 	}
-	dirs, _ := filepath.Glob(filepath.Join(w.dataDir, "victory", "*"))
-	if len(dirs) != 1 {
-		t.Fatalf("captures: %d, want 1", len(dirs))
+	if starts != 1 {
+		t.Fatalf("a victory screen left up was noticed %d times, want 1", starts)
 	}
-	if w.vcap == nil || w.vcap.n != victoryMaxFrames {
-		t.Fatalf("the capture should stay open and full: %+v", w.vcap)
+	if dirs, _ := filepath.Glob(filepath.Join(w.dataDir, "victory", "*")); len(dirs) != 0 {
+		t.Fatalf("frames saved for it: %v", dirs)
 	}
 }

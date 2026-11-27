@@ -413,3 +413,85 @@ func TestTheSelectScreenOverrulesATagReadOnASlidingPanel(t *testing.T) {
 		}
 	}
 }
+
+// 2026-11-27 22:25-22:44: みね and いけす played six matches; the select
+// screen came up between them every time (fighters changed), but its two
+// wide panels put the name boxes higher than with three or more players,
+// the boxes were not found, and five of the matches, seen only on the
+// ready page, went unrecorded.
+func TestTwoPlayersWideNameBoxesAreFound(t *testing.T) {
+	img := officeFrame(t, "roster/css-2p-wide.jpg")
+	if !IsCharacterSelect(img) {
+		t.Fatal("the two-player select screen is not recognised")
+	}
+	boxes, hidden := findNameBoxes(img)
+	if len(boxes) != 2 || hidden[0] || hidden[1] {
+		t.Fatalf("boxes %v hidden %v, want two uncovered", boxes, hidden)
+	}
+	w := img.Bounds().Dx()
+	for i, want := range []float64{0.35, 0.83} {
+		mid := float64(boxes[i].Min.X+boxes[i].Max.X) / 2 / float64(w)
+		if mid < want-0.04 || mid > want+0.04 {
+			t.Errorf("box %d centred at %.2f of the width, want about %.2f", i+1, mid, want)
+		}
+	}
+	c, _ := core.Open(":memory:")
+	defer c.Close()
+	cfg := config.Default().Vision
+	if err := TeachPage(c, cfg, img, 0, "", PageSelect, nil, nil, []string{"みね", "いけす"}); err == nil {
+		t.Fatal("taught a player nobody registered")
+	}
+	for _, name := range []string{"みね", "いけす"} {
+		if _, err := c.GetOrCreatePlayer(name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := TeachPage(c, cfg, img, 0, "", PageSelect, nil, nil, []string{"みね"}); err == nil {
+		t.Fatal("taught two boxes from one name")
+	}
+	if err := TeachPage(c, cfg, img, 0, "", PageSelect, nil, nil, []string{"みね", "いけす"}); err != nil {
+		t.Fatal(err)
+	}
+	wt, err := NewWatcher(cfg, c, t.TempDir(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := wt.readRoster([]image.Image{img, img}, nil, 2)
+	if len(r) != 2 || r[0].Name != "みね" || r[1].Name != "いけす" {
+		t.Fatalf("roster %+v, want みね and いけす", r)
+	}
+}
+
+// A results tag that reads as nobody (2026-11-27: a one-letter tag, "あ",
+// read as nothing on every frame) is the person the select screen named
+// there; it used to be kept as nobody, and the match was not recorded.
+func TestAnUnreadTagIsTheSelectScreensPerson(t *testing.T) {
+	c, _ := core.Open(":memory:")
+	defer c.Close()
+	w, err := NewWatcher(config.Default().Vision, c, t.TempDir(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.SetOCR(constantOCR(""))
+	name, placeholder := w.checkRoster(SlotReading{Port: 2}, "", false, RosterEntry{Port: 2, Name: "すがおー"}, nil)
+	if name != "すがおー" || placeholder {
+		t.Fatalf("got %q (placeholder %v), want すがおー", name, placeholder)
+	}
+	// a tag read as someone else still needs OCR to back the select screen
+	name, _ = w.checkRoster(SlotReading{Port: 2}, "たあしい", false, RosterEntry{Port: 2, Name: "すがおー"}, nil)
+	if name != "すがおー" {
+		t.Fatalf("got %q, want すがおー (OCR backs neither)", name)
+	}
+	// a tag taken for a CPU's: the person when OCR reads nothing on it
+	// (「あ」's, #60 and #61), a CPU when it reads a CPU's text
+	crop := []image.Image{image.NewRGBA(image.Rect(0, 0, 40, 12))}
+	name, placeholder = w.checkRoster(SlotReading{Port: 2}, "", true, RosterEntry{Port: 2, Name: "あ"}, crop)
+	if name != "あ" || placeholder {
+		t.Fatalf("got %q (placeholder %v), want あ", name, placeholder)
+	}
+	w.SetOCR(constantOCR("CPU"))
+	name, placeholder = w.checkRoster(SlotReading{Port: 2}, "", true, RosterEntry{Port: 2, Name: "あ"}, crop)
+	if name != "" || !placeholder {
+		t.Fatalf("got %q (placeholder %v), want the CPU kept", name, placeholder)
+	}
+}
