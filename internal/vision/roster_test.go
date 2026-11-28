@@ -324,6 +324,123 @@ func TestAFourPlayerMatchWithAnEmptySeatIsRecordedFromTheReadyPage(t *testing.T)
 	}
 }
 
+// 2026-11-28 22:20, six players: いけす Dedede, みね a Mii, やくしんじ Samus,
+// たあしい and りょっぴ King K. Rool (two colours), ゆうちゃん Dark Pit. OCR
+// read two fighters' names out of six that evening; the portraits are
+// taught once (from the READY TO FIGHT frame) and known on another frame.
+var tonightsFighters = []string{"king_dedede", "", "samus", "king_k_rool", "king_k_rool", "dark_pit"}
+
+func TestTheSelectScreenKnowsTaughtPortraits(t *testing.T) {
+	c, _ := core.Open(":memory:")
+	defer c.Close()
+	ready, earlier := officeFrame(t, "roster/css-6p-portraits-ready.jpg"), officeFrame(t, "roster/css-6p-portraits.jpg")
+	if err := TeachPage(c, config.Default().Vision, ready, 0, "", PageSelect, tonightsFighters, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	// 1P's portrait is still fading in on the earlier frame: nothing to teach
+	if err := TeachPage(c, config.Default().Vision, earlier, 0, "", PageSelect, []string{"king_dedede", "", "", "", "", ""}, nil, nil); err == nil {
+		t.Error("taught a portrait still fading in")
+	}
+	w, err := NewWatcher(config.Default().Vision, c, t.TempDir(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 2s earlier: 3P's portrait without the cursor over it on the taught
+	// frame, 4P in another colour, 1P still fading in. 5P and 6P are known.
+	got := w.readRoster([]image.Image{earlier}, nil, 0)
+	if len(got) != 6 {
+		t.Fatalf("%d players, want 6", len(got))
+	}
+	want := []string{"", "", "", "", "king_k_rool", "dark_pit"}
+	for i, e := range got {
+		if e.Char != want[i] {
+			t.Errorf("P%d read as %q, want %q", i+1, e.Char, want[i])
+		}
+	}
+	// 2026-11-26's six: ゆうちゃん's Dark Pit (another colour) is known, no
+	// one else is taken for one of tonight's, and おまかせ's question mark
+	// is no portrait at all (the results would teach it as whoever it
+	// picked)
+	img := officeFrame(t, "roster/css-6p-named.jpg")
+	for i, box := range nameBoxes(img) {
+		h, ok := portraitHash(img, box)
+		if i == 5 {
+			if ok {
+				t.Error("おまかせ taken for a portrait")
+			}
+			continue
+		}
+		k, hit := "", false
+		if ok {
+			k, hit = w.det.classifyPortrait(h)
+		}
+		if hit != (i == 2) || (hit && k != "dark_pit") {
+			t.Errorf("11-26 P%d: read %v as %q", i+1, hit, k)
+		}
+	}
+}
+
+// A fighter's name read twice teaches its portrait: the next time the
+// portrait alone names it.
+func TestAFighterReadOnceIsKnownByItsPortrait(t *testing.T) {
+	c, _ := core.Open(":memory:")
+	defer c.Close()
+	ready := officeFrame(t, "roster/css-6p-portraits-ready.jpg")
+	w, _ := NewWatcher(config.Default().Vision, c, t.TempDir(), nil)
+	w.SetOCR(constantOCR("ブラックピット"))
+	box := nameBoxes(ready)[5]
+	crop := Crop(ready, fighterCrop(ready, box))
+	h, ok := portraitHash(ready, box)
+	if !ok {
+		t.Fatal("6P's portrait taken for an empty box")
+	}
+	if k := w.rosterFighter([]image.Image{crop, crop}, []uint64{h, h}, []bool{true, true}); k != "dark_pit" {
+		t.Fatalf("6P's name read as %q", k)
+	}
+	w.SetOCR(nil)
+	got := w.readRoster([]image.Image{ready}, nil, 0)
+	if got[5].Char != "dark_pit" {
+		t.Errorf("6P read as %q from the portrait, want dark_pit", got[5].Char)
+	}
+	if got[1].Char != "" {
+		t.Errorf("2P (a Mii, never read) read as %q", got[1].Char)
+	}
+}
+
+// 2026-11-28: ゆげどおしをまたあか's name-tag templates took たあしい's and
+// ゆうちゃん's tags on the results screen; the select screen and OCR named
+// them right every match, and the wrong templates stayed. Two readers
+// against one template: the template is forgotten, the tag learned as the
+// person it is.
+func TestATagTemplateOverruledByTheSelectScreenAndOCRIsForgotten(t *testing.T) {
+	c, _ := core.Open(":memory:")
+	defer c.Close()
+	for _, n := range []string{"ゆげどおしをまたあか", "たあしい"} {
+		if _, err := c.GetOrCreatePlayer(n); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const tag, own = uint64(0x0f0f33cc0f0f33cc), ^uint64(0x0f0f33cc0f0f33cc)
+	_ = c.AddTemplate(KindName, "ゆげどおしをまたあか", tag^1) // learned from たあしい's tag
+	_ = c.AddTemplate(KindName, "ゆげどおしをまたあか", own)   // their own tag
+	w, err := NewWatcher(config.Default().Vision, c, t.TempDir(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.SetOCR(constantOCR("たあしい"))
+	crop := []image.Image{image.NewRGBA(image.Rect(0, 0, 40, 12))}
+	name, _ := w.checkRoster(SlotReading{Port: 4}, "ゆげどおしをまたあか", false, RosterEntry{Port: 4, Name: "たあしい"}, crop, []uint64{tag})
+	if name != "たあしい" {
+		t.Fatalf("got %q, want たあしい", name)
+	}
+	if lbl, _, ok := w.det.classify(KindName, tag, w.cfg.NameThreshold); !ok || lbl != "たあしい" {
+		t.Errorf("たあしい's tag now reads as %q (%v)", lbl, ok)
+	}
+	if lbl, _, ok := w.det.classify(KindName, own, w.cfg.NameThreshold); !ok || lbl != "ゆげどおしをまたあか" {
+		t.Errorf("ゆげどおしをまたあか's own tag now reads as %q (%v): forgotten too", lbl, ok)
+	}
+}
+
 // constantOCR reads every image as the same text.
 type constantOCR string
 
@@ -473,24 +590,24 @@ func TestAnUnreadTagIsTheSelectScreensPerson(t *testing.T) {
 		t.Fatal(err)
 	}
 	w.SetOCR(constantOCR(""))
-	name, placeholder := w.checkRoster(SlotReading{Port: 2}, "", false, RosterEntry{Port: 2, Name: "すがおー"}, nil)
+	name, placeholder := w.checkRoster(SlotReading{Port: 2}, "", false, RosterEntry{Port: 2, Name: "すがおー"}, nil, nil)
 	if name != "すがおー" || placeholder {
 		t.Fatalf("got %q (placeholder %v), want すがおー", name, placeholder)
 	}
 	// a tag read as someone else still needs OCR to back the select screen
-	name, _ = w.checkRoster(SlotReading{Port: 2}, "たあしい", false, RosterEntry{Port: 2, Name: "すがおー"}, nil)
+	name, _ = w.checkRoster(SlotReading{Port: 2}, "たあしい", false, RosterEntry{Port: 2, Name: "すがおー"}, nil, nil)
 	if name != "すがおー" {
 		t.Fatalf("got %q, want すがおー (OCR backs neither)", name)
 	}
 	// a tag taken for a CPU's: the person when OCR reads nothing on it
 	// (「あ」's, #60 and #61), a CPU when it reads a CPU's text
 	crop := []image.Image{image.NewRGBA(image.Rect(0, 0, 40, 12))}
-	name, placeholder = w.checkRoster(SlotReading{Port: 2}, "", true, RosterEntry{Port: 2, Name: "あ"}, crop)
+	name, placeholder = w.checkRoster(SlotReading{Port: 2}, "", true, RosterEntry{Port: 2, Name: "あ"}, crop, nil)
 	if name != "あ" || placeholder {
 		t.Fatalf("got %q (placeholder %v), want あ", name, placeholder)
 	}
 	w.SetOCR(constantOCR("CPU"))
-	name, placeholder = w.checkRoster(SlotReading{Port: 2}, "", true, RosterEntry{Port: 2, Name: "あ"}, crop)
+	name, placeholder = w.checkRoster(SlotReading{Port: 2}, "", true, RosterEntry{Port: 2, Name: "あ"}, crop, nil)
 	if name != "" || !placeholder {
 		t.Fatalf("got %q (placeholder %v), want the CPU kept", name, placeholder)
 	}

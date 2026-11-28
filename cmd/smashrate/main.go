@@ -67,9 +67,11 @@ Commands:
                               characters, placements and name tags are then learned automatically.
                               Team battles need nothing extra: tied placements mean one team.
                               Optional: -chars a,b -ranks 1,2 -names Taro,Hanako to pre-teach them.
-  vision teach -image f -page select -names a,,c
+  vision teach -image f -page select [-names a,,c] [-chars x,,z]
                               learn the select screen's name boxes (left to right, "" skips one)
-                              as those players: for a tag OCR cannot read (a one-letter name)
+                              as those players: for a tag OCR cannot read (a one-letter name);
+                              -chars learns the portraits as those fighters (the select screen
+                              then knows them without reading their names)
   vision test -image f [-ocr] run the detector on a screenshot and print what it sees (-ocr: also what OCR reads)
   vision replay [dir ...]       replay saved appearances (data/bursts) through the detector; no recording
   vision ocr -image f         run the name-tag OCR engine on an image and print the text

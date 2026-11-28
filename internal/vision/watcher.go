@@ -347,7 +347,7 @@ func (w *Watcher) confirmTagRead(crops []image.Image) (match string, read bool) 
 // or already flipped to the ready page (2026-11-27 #44: かねこ's, flipped,
 // recorded as a CPU). Without OCR the results screen's reading stands
 // otherwise.
-func (w *Watcher) checkRoster(s SlotReading, name string, placeholder bool, e RosterEntry, tagCrops []image.Image) (string, bool) {
+func (w *Watcher) checkRoster(s SlotReading, name string, placeholder bool, e RosterEntry, tagCrops []image.Image, hashes []uint64) (string, bool) {
 	if e.Name == "" || e.CPU || (!placeholder && name == e.Name) {
 		return name, placeholder
 	}
@@ -380,9 +380,47 @@ func (w *Watcher) checkRoster(s SlotReading, name string, placeholder bool, e Ro
 	by := "the select screen"
 	if alt == e.Name {
 		by += " and OCR"
+		if !placeholder && name != "" {
+			// two readers against one learned tag: that tag is not name's
+			// (2026-11-28: ゆげどおしをまたあか's templates took たあしい's and
+			// ゆうちゃん's tags, a mistake the select screen undid every match)
+			if n := w.unlearn(KindName, name, hashes); n > 0 {
+				log.Printf("vision: P%d: forgot %d of %s's name-tag templates that matched %s's tag", s.Port, n, name, e.Name)
+			}
+			for _, h := range hashes {
+				w.learn(KindName, e.Name, h)
+			}
+		}
 	}
 	log.Printf("vision: P%d: the results read %s, %s %q: taking %q", s.Port, results, by, e.Name, e.Name)
 	return e.Name, false
+}
+
+// unlearn forgets the templates of kind labelled label that match any of
+// hashes, and says how many there were.
+func (w *Watcher) unlearn(kind, label string, hashes []uint64) int {
+	ts, err := w.core.Templates(kind)
+	if err != nil {
+		return 0
+	}
+	n := 0
+	for _, t := range ts {
+		if t.Label != label {
+			continue
+		}
+		for _, h := range hashes {
+			if Hamming(t.Hash, h) <= w.cfg.NameThreshold {
+				if w.core.DeleteTemplate(t.ID) == nil {
+					n++
+				}
+				break
+			}
+		}
+	}
+	if n > 0 {
+		_ = w.det.Reload(w.core)
+	}
+	return n
 }
 
 // readChar OCRs the fighter-name caption and learns its hash. The isolated
@@ -1125,7 +1163,7 @@ func (w *Watcher) handleWith(img image.Image, samples []image.Image, r *Reading,
 			name, placeholder = roster[i].Name, roster[i].CPU
 		}
 		if roster != nil {
-			name, placeholder = w.checkRoster(s, name, placeholder, roster[i], tagCrops)
+			name, placeholder = w.checkRoster(s, name, placeholder, roster[i], tagCrops, hashes)
 		}
 		if s.NameWeak && name != "" && !placeholder {
 			// one frame's vote: if OCR of the settled tag names someone
@@ -1171,6 +1209,11 @@ func (w *Watcher) handleWith(img image.Image, samples []image.Image, r *Reading,
 		char := s.Char
 		if char == "" {
 			char = w.readChar(Crop(img, charRect), s.CharHash)
+		}
+		if char != "" && roster != nil {
+			// the caption named the fighter: the select screen's portrait
+			// of it is that fighter's from now on
+			w.learnPortraits(roster[i], char)
 		}
 		if char == "" && roster != nil {
 			char = roster[i].Char

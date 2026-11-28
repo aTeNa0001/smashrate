@@ -6,6 +6,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -33,6 +34,10 @@ type RosterEntry struct {
 	Name string // "" when unread
 	CPU  bool   // a default tag (CPU, プレイヤー3): not a person
 	Char string // character key, "" when unread (a Mii shows its own name)
+	// portraits are the hashes of the portrait on the frames read (newest
+	// first, empty boxes left out), for learning the fighter once the
+	// results screen names it
+	portraits []uint64
 }
 
 // selectBanner is the yellow mode banner (通常戦) at the top of the select
@@ -267,6 +272,82 @@ func fighterCrop(img image.Image, box image.Rectangle) image.Rectangle {
 	return r.Intersect(b)
 }
 
+// KindRosterChar is the template kind of the select screen's portraits,
+// labelled with character keys. The fighter's name over the portrait is
+// white katakana outlined in black on a busy picture, and Windows OCR reads
+// it seldom (2026-11-28: one 6-player evening, two names out of six a
+// match); the portrait itself is the same picture every time.
+const KindRosterChar = "roster-char"
+
+// portraitRect is the fighter's portrait above a name box, between the box
+// row's top edge and the fighter's name.
+func portraitRect(img image.Image, box image.Rectangle) image.Rectangle {
+	b := img.Bounds()
+	h := b.Dy()
+	return image.Rect(box.Min.X, box.Min.Y-h*22/100, box.Max.X, box.Min.Y-h*75/1000).Intersect(b)
+}
+
+// minPortraitDetail is the least detail (percent of neighbouring cells
+// that differ, see portraitDetail) a portrait must show. An empty box (no
+// fighter picked: two flat colours and the player's cursor) measured 6-30
+// on 2026-11-28 and the same in every box, a fighter's portrait 36-72;
+// a portrait fading in on a new pick 10-19.
+const minPortraitDetail = 34
+
+// portraitDetail is the percent of a 32x16 grid's horizontal neighbours
+// differing by more than 12 levels of grey.
+func portraitDetail(img image.Image, r image.Rectangle) int {
+	g := grayGrid(img, r, 32, 16)
+	n := 0
+	for y := 0; y < 16; y++ {
+		for x := 0; x+1 < 32; x++ {
+			if d := g[y*32+x] - g[y*32+x+1]; d > 12 || d < -12 {
+				n++
+			}
+		}
+	}
+	return n * 100 / (31 * 16)
+}
+
+// portraitHash is the portrait's hash, ok false for a box showing no
+// fighter (nothing to learn or match there).
+func portraitHash(img image.Image, box image.Rectangle) (h uint64, ok bool) {
+	r := portraitRect(img, box)
+	if r.Dx() < 16 || r.Dy() < 16 || portraitDetail(img, r) < minPortraitDetail {
+		return 0, false
+	}
+	return DHash(img, r), true
+}
+
+// portraitThreshold: one fighter's portrait measured 0-10 bits apart
+// between frames (a cursor over part of it), different fighters 12 or
+// more; a match must also be portraitMargin closer than any other fighter.
+const (
+	portraitThreshold = 8
+	portraitMargin    = 4
+)
+
+// classifyPortrait is the fighter a portrait hash shows, if a learned one
+// is close and no other fighter nearly as close.
+func (d *Detector) classifyPortrait(h uint64) (string, bool) {
+	best, bestDist, second := "", 65, 65
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	for _, t := range d.templates[KindRosterChar] {
+		dist := Hamming(t.Hash, h)
+		switch {
+		case dist < bestDist:
+			if t.Label != best {
+				second = bestDist
+			}
+			best, bestDist = t.Label, dist
+		case t.Label != best && dist < second:
+			second = dist
+		}
+	}
+	return best, best != "" && bestDist <= portraitThreshold && second-bestDist >= portraitMargin
+}
+
 // resolveFighter turns an OCR'd fighter name into a character key: the
 // exact Japanese name, else the one name a single character away (OCR
 // drops or swaps a kana), else "" (a Mii shows its own name).
@@ -339,10 +420,13 @@ func (w *Watcher) readRoster(frames []image.Image, uncovered [][]image.Image, wa
 	out := make([]RosterEntry, n)
 	for i := 0; i < n; i++ {
 		var crops, hiddenCrops, chars []image.Image
-		var hashes []uint64
+		var hashes, portraits []uint64
+		var portraitOK []bool
 		for _, s := range byCount[n] {
 			box := s.boxes[i]
 			chars = append(chars, Crop(s.img, fighterCrop(s.img, box)))
+			ph, ok := portraitHash(s.img, box)
+			portraits, portraitOK = append(portraits, ph), append(portraitOK, ok)
 			if s.hidden[i] {
 				hiddenCrops = append(hiddenCrops, Crop(s.img, nameCrop(box)))
 				continue
@@ -374,7 +458,12 @@ func (w *Watcher) readRoster(frames []image.Image, uncovered [][]image.Image, wa
 			// new one
 			e.Name = w.knownNameIn(hiddenCrops)
 		}
-		e.Char = w.rosterFighter(chars)
+		e.Char = w.rosterFighter(chars, portraits, portraitOK)
+		for k, ok := range portraitOK {
+			if ok {
+				e.portraits = append(e.portraits, portraits[k])
+			}
+		}
 		out[i] = e
 	}
 	return out
@@ -399,31 +488,69 @@ func (w *Watcher) rosterName(crops []image.Image, hashes []uint64) (name string,
 	return name, placeholder
 }
 
-// rosterFighter reads the fighter's name over the portrait (crops newest
-// first): the newest reading, provided another frame reads the same (one
-// frame alone put はるか on Ness, three ports to the left, on 2026-11-25; a
-// fighter left unread is better than a wrong one).
-func (w *Watcher) rosterFighter(crops []image.Image) string {
+// rosterFighter is the fighter in one select box, its frames newest first
+// (crops: the fighter's name; portraits and ok: the portrait's hash, and
+// whether it shows a fighter at all). A learned portrait answers first, on
+// the newest frame that has one (people change their minds until the match
+// starts). Else OCR of the name: the newest reading, provided another frame
+// reads the same (one frame alone put はるか on Ness, three ports to the
+// left, on 2026-11-25; a fighter left unread is better than a wrong one),
+// and the portraits on the frames that read it are learned as that
+// fighter's.
+func (w *Watcher) rosterFighter(crops []image.Image, portraits []uint64, ok []bool) string {
+	for k := range portraits {
+		if ok[k] {
+			if key, hit := w.det.classifyPortrait(portraits[k]); hit {
+				return key
+			}
+		}
+	}
 	if w.ocr == nil {
 		return ""
 	}
-	var reads []string
-	for _, c := range crops {
+	reads := make([]string, len(crops))
+	for i, c := range crops {
 		for _, v := range ocr.Variants(c) {
 			if k := resolveFighter(w.recognize(v)); k != "" {
-				reads = append(reads, k)
+				reads[i] = k
 				break
 			}
 		}
 	}
 	for i, k := range reads {
-		for _, o := range reads[i+1:] {
-			if o == k {
-				return k
+		if k == "" || !slices.Contains(reads[i+1:], k) {
+			continue
+		}
+		for j, r := range reads {
+			if r == k && j < len(portraits) && ok[j] {
+				w.learn(KindRosterChar, k, portraits[j])
 			}
 		}
+		return k
 	}
 	return ""
+}
+
+// learnPortraits remembers a select box's portrait as the fighter the
+// results screen showed for that port, when the portrait held still on
+// every frame read (a fighter picked at the last moment shows another on
+// the earlier ones) and is not already known as that fighter.
+func (w *Watcher) learnPortraits(e RosterEntry, char string) {
+	if char == "" || len(e.portraits) < 2 || (e.Char != "" && e.Char != char) {
+		// a select screen read as another fighter: what it showed was
+		// not the last pick (2026-11-26 #39: two Dededes read as Ryu and
+		// Donkey Kong there)
+		return
+	}
+	for _, h := range e.portraits[1:] {
+		if Hamming(h, e.portraits[0]) > portraitThreshold {
+			return
+		}
+	}
+	if _, hit := w.det.classifyPortrait(e.portraits[0]); hit {
+		return // known already (as this fighter: e.Char said so)
+	}
+	w.learn(KindRosterChar, char, e.portraits[0])
 }
 
 // rosterSamples is how many select-screen frames are kept for the roster,

@@ -1291,6 +1291,12 @@ func (c *Core) AddTemplate(kind, label string, hash uint64) error {
 	return err
 }
 
+// DeleteTemplate forgets one learned hash (one shown to be wrong).
+func (c *Core) DeleteTemplate(id int64) error {
+	_, err := c.db.Exec(`DELETE FROM vision_templates WHERE id = ?`, id)
+	return err
+}
+
 // Templates lists learned hashes of one kind.
 func (c *Core) Templates(kind string) ([]Template, error) {
 	rows, err := c.db.Query(`SELECT id, kind, label, hash FROM vision_templates WHERE kind = ? ORDER BY id`, kind)

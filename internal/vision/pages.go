@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/aTeNa0001/smashrate/internal/characters"
 	"github.com/aTeNa0001/smashrate/internal/config"
 	"github.com/aTeNa0001/smashrate/internal/core"
 	"github.com/aTeNa0001/smashrate/internal/ocr"
@@ -196,14 +197,48 @@ const PageSelect = "select"
 // (existing players only; "" skips a box). For a tag OCR cannot read at
 // all: Windows OCR returns nothing for a lone character, and 「あ」's
 // matches went unrecorded all evening on 2026-11-27.
-func teachSelect(c *core.Core, img image.Image, names []string) error {
+//
+// chars, when given, teaches the portraits the same way: one fighter per
+// box ("" skips one), for a fighter whose name over the portrait OCR does
+// not read.
+func teachSelect(c *core.Core, img image.Image, names, chars []string) (err error) {
 	boxes, hidden := findNameBoxes(img)
 	if boxes == nil {
 		return fmt.Errorf("no name boxes: not the select screen")
 	}
-	if len(names) != len(boxes) {
+	if len(names) == 0 && len(chars) == 0 {
+		return fmt.Errorf("give -names or -chars, one per box")
+	}
+	if len(names) != 0 && len(names) != len(boxes) {
 		return fmt.Errorf("%d name boxes, %d names given (one per box, \"\" to skip)", len(boxes), len(names))
 	}
+	if len(chars) != 0 && len(chars) != len(boxes) {
+		return fmt.Errorf("%d boxes, %d fighters given (one per box, \"\" to skip)", len(boxes), len(chars))
+	}
+	keys := make([]string, len(chars))
+	hashes := make([]uint64, len(chars))
+	for i, ch := range chars {
+		if ch = strings.TrimSpace(ch); ch == "" {
+			continue
+		}
+		k, ok := characters.Resolve(ch)
+		if !ok {
+			return fmt.Errorf("unknown fighter %q", ch)
+		}
+		h, ok := portraitHash(img, boxes[i])
+		if !ok {
+			return fmt.Errorf("box %d shows no fighter's portrait: take a frame where it does", i+1)
+		}
+		keys[i], hashes[i] = k.Key, h
+	}
+	defer func() {
+		// after the names checked out
+		for i, k := range keys {
+			if k != "" && err == nil {
+				err = c.AddTemplate(KindRosterChar, k, hashes[i])
+			}
+		}
+	}()
 	players, err := c.Players()
 	if err != nil {
 		return err
@@ -233,7 +268,7 @@ func teachSelect(c *core.Core, img image.Image, names []string) error {
 // as names' players.
 func TeachPage(c *core.Core, cfg config.VisionConfig, img image.Image, players int, mode, page string, chars, ranks, names []string) error {
 	if page == PageSelect {
-		return teachSelect(c, img, names)
+		return teachSelect(c, img, names, chars)
 	}
 	layout, ok := cfg.Layout(players, mode)
 	if !ok {
