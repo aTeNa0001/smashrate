@@ -1031,10 +1031,22 @@ func (w *Watcher) handleWith(img image.Image, samples []image.Image, r *Reading,
 			roster = nil
 		}
 		unnamed := roster == nil
+		var seen []string
 		for _, e := range roster {
 			if e.Name == "" && !e.CPU {
 				unnamed = true
 			}
+			who := e.Name
+			switch {
+			case e.CPU:
+				who = "CPU"
+			case who == "":
+				who = "?"
+			}
+			seen = append(seen, fmt.Sprintf("P%d %s(%s)", e.Port, who, e.Char))
+		}
+		if roster != nil {
+			log.Printf("vision: select screen read: %s", strings.Join(seen, ", "))
 		}
 		if unnamed {
 			w.keepSelect(w.jobDir, sel)

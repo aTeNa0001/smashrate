@@ -1246,6 +1246,35 @@ func (c *Core) CharacterUsage() ([]CharacterUsage, error) {
 	return out, rows.Err()
 }
 
+// PlayCount is how many matches one player took part in over a period.
+type PlayCount struct {
+	Name  string
+	Games int
+}
+
+// PlayCounts ranks the players by the matches they played since the given
+// time, most first, at most limit of them. Matches against CPUs count (they
+// were played), the CPU itself does not.
+func (c *Core) PlayCounts(since time.Time, limit int) ([]PlayCount, error) {
+	rows, err := c.db.Query(`SELECT p.name, COUNT(DISTINCT m.id) AS n FROM entries e
+		JOIN matches m ON m.id = e.match_id JOIN players p ON p.id = e.player_id
+		WHERE m.deleted = 0 AND e.cpu = 0 AND m.played_at >= ?
+		GROUP BY p.id ORDER BY n DESC, p.name LIMIT ?`, since.UTC().Format(time.RFC3339), limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []PlayCount
+	for rows.Next() {
+		var pc PlayCount
+		if err := rows.Scan(&pc.Name, &pc.Games); err != nil {
+			return nil, err
+		}
+		out = append(out, pc)
+	}
+	return out, rows.Err()
+}
+
 // ---------- vision templates ----------
 
 // Template is a learned perceptual hash.

@@ -105,6 +105,14 @@ func New(c *core.Core, opt Options) (*Server, error) {
 			return strconv.Itoa(d)
 		},
 		"byRank": byRank,
+		// arguments for a sub-template: dict "Key" value "Key2" value2
+		"dict": func(kv ...any) map[string]any {
+			m := map[string]any{}
+			for i := 0; i+1 < len(kv); i += 2 {
+				m[fmt.Sprint(kv[i])] = kv[i+1]
+			}
+			return m
+		},
 		"seq": func(n int) []int {
 			s := make([]int, n)
 			for i := range s {
@@ -417,7 +425,10 @@ func (s *Server) index(w http.ResponseWriter, r *http.Request) {
 			label = o.Label
 		}
 	}
-	s.render(w, r, "index", map[string]any{"Leaderboard": lb, "Recent": recent, "Usage": usage, "Scope": scope, "ScopeLabel": label, "Scopes": opts, "NeedTeach": needTeach, "PendingCount": pending})
+	// the sidebar: who played most lately (asked for on 2026-11-28)
+	day, _ := s.core.PlayCounts(time.Now().Add(-24*time.Hour), 10)
+	week, _ := s.core.PlayCounts(time.Now().Add(-7*24*time.Hour), 10)
+	s.render(w, r, "index", map[string]any{"Leaderboard": lb, "Recent": recent, "Usage": usage, "Scope": scope, "ScopeLabel": label, "Scopes": opts, "NeedTeach": needTeach, "PendingCount": pending, "PlayedDay": day, "PlayedWeek": week})
 }
 
 func (s *Server) editForm(w http.ResponseWriter, r *http.Request) {

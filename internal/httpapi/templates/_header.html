@@ -90,6 +90,16 @@ td b { font-weight:600; color:var(--fg); }
 .podium .meta { font-size:12px; color:var(--muted); margin-top:8px; }
 @media (max-width:720px) { .podium { grid-template-columns:1fr 1fr; } .podium a.first { grid-column:1/-1; } .podium .first .rate { font-size:64px; } h1 { font-size:32px; } }
 
+/* ranking page: the play counts sit in a right-hand column on a wide
+   screen and drop below the page on a narrow one */
+main:has(.side-layout) { max-width:1360px; }
+.side-layout { display:grid; grid-template-columns:minmax(0,1fr) 280px; gap:32px; align-items:start; }
+.side { position:sticky; top:72px; display:flex; flex-direction:column; gap:12px; }
+.side h2 { font-size:15px; margin:10px 12px 4px; }
+.side td { padding:7px 10px; }
+.side td:nth-child(2) { overflow-wrap:anywhere; }
+@media (max-width:1100px) { main:has(.side-layout) { max-width:1040px; } .side-layout { grid-template-columns:minmax(0,1fr); } .side { position:static; margin-top:40px; display:grid; grid-template-columns:repeat(auto-fit,minmax(240px,1fr)); } .side > p { grid-column:1/-1; } }
+
 /* one participant per line, never broken: on a phone the table scrolls
    sideways inside its panel instead of wrapping names letter by letter */
 .ent, .nw { white-space:nowrap; }

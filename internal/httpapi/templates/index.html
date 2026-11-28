@@ -1,4 +1,5 @@
 {{template "header" .}}
+<div class="side-layout"><div class="side-main">
 <h1>ランキング <span class="muted">{{.ScopeLabel}}</span></h1>
 {{$cur := .Scope}}<div class="scopes" aria-label="表示するレート">
   <div class="seg">{{range .Scopes}}{{if not .Char}}<a href="/?scope={{.Scope}}" {{if eq .Scope $cur}}class="on" aria-current="page"{{end}}>{{.Label}}</a>{{end}}{{end}}</div>
@@ -37,4 +38,13 @@
 <tr><th>キャラ</th><th class="n">使用回数</th><th class="n">勝利</th><th class="n">勝率</th></tr>
 {{range .Usage}}<tr><td>{{.Name}}</td><td class="n">{{.Games}}</td><td class="n">{{.Wins}}</td><td class="n">{{if .Games}}{{pct (div .Wins .Games)}}{{end}}</td></tr>{{end}}
 </table></div>{{end}}
+</div>
+<aside class="side" aria-label="よく遊んだ人">
+{{template "played" (dict "Title" "24時間の試合数" "Rows" .PlayedDay)}}
+{{template "played" (dict "Title" "1週間の試合数" "Rows" .PlayedWeek)}}
+<p class="muted" style="margin:4px 4px 0;font-size:12px">CPU 戦も 1 試合と数えます。上位 10 人。</p>
+</aside></div>
 {{template "footer" .}}
+{{define "played"}}<section class="wrap"><h2>{{.Title}}</h2>{{if .Rows}}<table>
+{{range $i, $r := .Rows}}<tr><td class="n muted">{{inc $i}}</td><td><a href="/players/{{$r.Name}}">{{$r.Name}}</a></td><td class="n nw"><b class="cnt">{{$r.Games}}</b> 試合</td></tr>{{end}}
+</table>{{else}}<p class="muted" style="margin:8px 12px 12px">まだ試合がありません</p>{{end}}</section>{{end}}

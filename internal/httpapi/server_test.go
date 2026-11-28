@@ -229,6 +229,10 @@ func TestEditAndScopes(t *testing.T) {
 	if b := rec.Body.String(); !strings.Contains(b, "<th>キャラ</th>") || !strings.Contains(b, "<td>マリオ</td>") || !strings.Contains(b, "<td>リンク</td>") {
 		t.Fatalf("the default ranking shows no fighters:\n%s", b)
 	}
+	// the sidebar counts each player's matches of the last day and week
+	if b := rec.Body.String(); !strings.Contains(b, "24時間の試合数") || !strings.Contains(b, "1週間の試合数") || !strings.Contains(b, `<a href="/players/A">A</a></td><td class="n nw"><b class="cnt">`) {
+		t.Fatalf("no play counts in the sidebar:\n%s", b)
+	}
 }
 
 func TestPlayersAdminAndLearnPages(t *testing.T) {

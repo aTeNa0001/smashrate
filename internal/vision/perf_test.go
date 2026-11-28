@@ -77,6 +77,11 @@ func TestPerfCaptureLoop(t *testing.T) {
 		t.Fatal(err)
 	}
 	w.async = true // as live: recording runs on the worker, off the loop
+	if os.Getenv("SMASHRATE_PERF_OCR") == "empty" {
+		// an OCR that reads nothing: the paths live takes when Windows OCR
+		// cannot read a tag (a one-letter one) run, which nil OCR skips
+		w.SetOCR(constantOCR(""))
+	}
 
 	// one frame at a time: held all at once, a long session's frames
 	// (4 MB each as YUYV) take gigabytes
