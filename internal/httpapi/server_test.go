@@ -233,6 +233,15 @@ func TestEditAndScopes(t *testing.T) {
 	if b := rec.Body.String(); !strings.Contains(b, "24時間の試合数") || !strings.Contains(b, "1週間の試合数") || !strings.Contains(b, `<a href="/players/A">A</a></td><td class="n nw"><b class="cnt">`) {
 		t.Fatalf("no play counts in the sidebar:\n%s", b)
 	}
+	// read-only pages reload themselves; a form must not lose what was typed
+	if !strings.Contains(rec.Body.String(), `id="auto-refresh"`) {
+		t.Fatal("the ranking page does not refresh itself")
+	}
+	rec = httptest.NewRecorder()
+	s.ServeHTTP(rec, httptest.NewRequest("GET", "/record", nil))
+	if strings.Contains(rec.Body.String(), `id="auto-refresh"`) {
+		t.Fatal("the record form reloads itself and would lose what was typed")
+	}
 }
 
 func TestPlayersAdminAndLearnPages(t *testing.T) {

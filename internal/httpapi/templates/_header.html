@@ -161,6 +161,19 @@ img.shot { display:block; max-width:100%; border-radius:var(--r-panel); backgrou
     {{if .AuthEnabled}}{{if .LoggedIn}}<form method="post" action="/logout" style="display:inline"><button class="ghost" type="submit">ログアウト</button></form>{{else}}<a href="/login">ログイン</a>{{end}}{{end}}
   </span>
   <script>(function(){var d=new Date(),p=function(n){return(n<10?"0":"")+n};var e=document.getElementById("loaded-at");if(e)e.textContent=p(d.getHours())+":"+p(d.getMinutes())+":"+p(d.getSeconds())+" 時点";})();</script>
+  {{if or (eq .Page "index") (eq .Page "matches") (eq .Page "player") (eq .Page "status")}}<script id="auto-refresh">
+  /* read-only pages reload themselves every 5 minutes (asked for on
+     2026-11-28); a page in a background tab reloads when it is shown
+     again, and never while someone is typing or reading an opened help */
+  (function(){
+    var due=false;
+    function busy(){var a=document.activeElement;return (a&&/^(INPUT|SELECT|TEXTAREA)$/.test(a.tagName))||document.querySelector("details[open]");}
+    function tryReload(){if(document.hidden||busy()){due=true;return;}location.reload();}
+    setTimeout(function tick(){tryReload();if(due)setTimeout(tick,60*1000);},5*60*1000);
+    document.addEventListener("visibilitychange",function(){if(due&&!document.hidden&&!busy())location.reload();});
+    var e=document.getElementById("loaded-at");if(e)e.title="このページを読み込んだ時刻（5 分ごとに自動で更新します）";
+  })();
+  </script>{{end}}
 </nav>
 <main>
 {{end}}
