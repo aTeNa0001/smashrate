@@ -209,7 +209,11 @@ func findNameBoxesAt(img image.Image, dy float64) (boxes []image.Rectangle, hidd
 		}
 		y := (ref.top + ref.bottom) / 2
 		n, dark, lo, hi := 0, 0, 255, 0
-		for i := x0; i < x0+bw; i += 2 {
+		// inside the seat only: a box before it placed from the spacing (under
+		// a cursor) leaves the step unsnapped, and a few pixels' drift put the
+		// next panel's edge in (2026-11-29 21:08:03: 5P under its cursor, 7P
+		// empty taken for a hole, and the select screen not seen at all)
+		for i := x0 + bw/8; i < x0+bw-bw/8; i += 2 {
 			n++
 			l := luma(img, b.Min.X+i, y)
 			if l < 45 {
@@ -595,8 +599,10 @@ func (w *Watcher) noteSelect(img image.Image, now time.Time) {
 	}
 	if now.Sub(w.selAt) > rosterNew {
 		w.selFrames, w.selSeen = nil, nil
+		w.selBoxes, w.selList = nil, nil
 	}
 	w.selAt = now
+	w.noteNameLists(img, now)
 	if len(w.selFrames) > 0 && now.Sub(w.selAdded) < rosterGap {
 		w.selFrames[len(w.selFrames)-1] = selFrame{img, now} // the newest stays the newest
 		return
@@ -621,12 +627,75 @@ func (w *Watcher) noteSelect(img image.Image, now time.Time) {
 	}
 }
 
+// noteNameLists notes, by port, when a name list was open over its box (the
+// boxes placed from the latest frame without one: the list hides the box it
+// is opened on, and that frame finds one box fewer).
+func (w *Watcher) noteNameLists(img image.Image, now time.Time) {
+	open := false
+	for i, box := range w.selBoxes {
+		if nameListOver(img, (box.Min.X+box.Max.X)/2) {
+			open = true
+			if len(w.selList) != len(w.selBoxes) {
+				w.selList = make([]time.Time, len(w.selBoxes))
+			}
+			w.selList[i] = now
+		}
+	}
+	if open {
+		return
+	}
+	if bx, _ := findNameBoxes(img); bx != nil {
+		if len(bx) != len(w.selBoxes) {
+			w.selList = nil // people came or went
+		}
+		w.selBoxes = bx
+	}
+}
+
+// nameListOver tells whether a name list is open over column cx of the
+// select screen: the menu a player opens on their name box to pick another
+// name, a column of pale grey rows, one per name, over the portrait. Rows
+// pale across the column are counted in runs; the list made 9 of them
+// (2026-11-29 21:08:01), and no portrait, box or cursor that evening one
+// more than 1 (a silver Samus, a white Mewtwo and the colour menu among
+// them).
+func nameListOver(img image.Image, cx int) bool {
+	b := img.Bounds()
+	w, h := b.Dx(), b.Dy()
+	half := w * 3 / 100
+	if cx-half < b.Min.X || cx+half >= b.Max.X {
+		return false
+	}
+	runs, in := 0, false
+	for y := b.Min.Y + h*58/100; y < b.Min.Y+h*86/100; y += max(1, h/500) {
+		n, pale := 0, 0
+		for x := cx - half; x <= cx+half; x += max(1, w/450) {
+			n++
+			r, g, bl := rgbAt(img, x, y)
+			lo, hi := min(r, g, bl), max(r, g, bl)
+			if lo > 200 && hi-lo < 25 {
+				pale++
+			}
+		}
+		row := pale*100 >= n*85
+		if row && !in {
+			runs++
+		}
+		in = row
+	}
+	return runs >= 4
+}
+
 // selectShot is the select screen kept for one match: its latest settled
 // frames (oldest first) and, by port, the latest settled frames that showed
-// that port's name box uncovered.
+// that port's name box uncovered. listed tells the ports whose name list
+// was opened, and fresh holds, for those, the frames seen after it closed,
+// the settling second included (the name was picked at the last moment).
 type selectShot struct {
 	frames    []image.Image
 	uncovered [][]image.Image
+	listed    []bool
+	fresh     [][]image.Image
 }
 
 // rosterMaxAge is how long before the results the select screen may have
@@ -663,7 +732,64 @@ func (w *Watcher) selectFrames(start time.Time) *selectShot {
 	for _, f := range w.selSeen {
 		s.uncovered = append(s.uncovered, settled(f, rosterSeen))
 	}
+	if len(w.selList) == len(w.selBoxes) {
+		for _, t := range w.selList {
+			var fresh []image.Image
+			if !t.IsZero() {
+				for _, f := range w.selFrames {
+					if f.at.After(t) {
+						fresh = append(fresh, f.img)
+					}
+				}
+			}
+			s.listed = append(s.listed, !t.IsZero())
+			s.fresh = append(s.fresh, fresh)
+		}
+	}
 	return s
+}
+
+// rereadListed names again the ports whose name list was opened on the
+// select screen, from the frames after it closed only: the name their box
+// showed before is the one being changed (2026-11-29 21:08: 5P picked
+// やくしんじ instead of みね one second before the match, the frames read
+// were older, and みね was recorded in his place). A box under a cursor
+// there names a known player at most, and nothing named leaves the port
+// unnamed: a match not recorded rather than recorded for someone else.
+func (w *Watcher) rereadListed(roster []RosterEntry, s *selectShot) {
+	if len(s.listed) != len(roster) {
+		return
+	}
+	for i, listed := range s.listed {
+		if !listed {
+			continue
+		}
+		var crops, hidden []image.Image
+		var hashes []uint64
+		for k := len(s.fresh[i]) - 1; k >= 0; k-- {
+			img := s.fresh[i][k]
+			bx, hid := findNameBoxes(img)
+			if len(bx) != len(roster) || nameListOver(img, (bx[i].Min.X+bx[i].Max.X)/2) {
+				continue
+			}
+			if hid[i] {
+				hidden = append(hidden, Crop(img, nameCrop(bx[i])))
+				continue
+			}
+			crops = append(crops, Crop(img, nameCrop(bx[i])))
+			hashes = append(hashes, boxHash(img, bx[i]))
+		}
+		name, cpu := "", false
+		if len(crops) > 0 {
+			name, cpu = w.rosterName(crops, hashes)
+		} else {
+			name = w.knownNameIn(hidden)
+		}
+		if name != roster[i].Name || cpu != roster[i].CPU {
+			log.Printf("vision: P%d picked a name from the list on the select screen: %q, not %q", i+1, name, roster[i].Name)
+		}
+		roster[i].Name, roster[i].CPU = name, cpu
+	}
 }
 
 // keepSelect saves the select screen a roster was read from into the

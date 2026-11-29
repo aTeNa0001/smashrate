@@ -99,6 +99,8 @@ type Watcher struct {
 	// capture goroutine only)
 	selFrames                 []selFrame
 	selSeen                   [][]selFrame
+	selBoxes                  []image.Rectangle // the name boxes, with no name list open
+	selList                   []time.Time       // by port of selBoxes: when its name list was last seen open
 	selAt, selAdded, selCheck time.Time
 }
 
@@ -1067,6 +1069,9 @@ func (w *Watcher) handleWith(img image.Image, samples []image.Image, r *Reading,
 		if roster = w.readRoster(sel.frames, sel.uncovered, len(r.Slots)); len(roster) != len(r.Slots) {
 			log.Printf("vision: the select screen showed %d players, the results %d: roster not used", len(roster), len(r.Slots))
 			roster = nil
+		}
+		if roster != nil {
+			w.rereadListed(roster, sel)
 		}
 		unnamed := roster == nil
 		var seen []string

@@ -11,6 +11,7 @@ import (
 
 	"github.com/aTeNa0001/smashrate/internal/config"
 	"github.com/aTeNa0001/smashrate/internal/core"
+	"github.com/aTeNa0001/smashrate/internal/ocr"
 )
 
 // the 7-player match of 2026-11-25 17:26-17:31: its select screen, ports
@@ -611,4 +612,116 @@ func TestAnUnreadTagIsTheSelectScreensPerson(t *testing.T) {
 	if name != "" || !placeholder {
 		t.Fatalf("got %q (placeholder %v), want the CPU kept", name, placeholder)
 	}
+}
+
+// 2026-11-29 21:08: one second before the match 5P opened the name list
+// and picked やくしんじ over みね, the name the box had shown all along. The
+// frames the roster was read from were a second older: the match (seen on
+// the ready page only) was recorded with みね in his place.
+var pickedSix = []string{"ソルト", "おつき", "やぶにき", "ゆうちゃん", "やくしんじ", "けんちゃな"}
+
+func TestANameListOpenedOverABoxIsOnlyReadAfterItCloses(t *testing.T) {
+	before, list, picked := officeFrame(t, "roster/css-6p-name-before.jpg"), officeFrame(t, "roster/css-6p-name-list.jpg"), officeFrame(t, "roster/css-6p-name-picked.jpg")
+	bx := nameBoxes(before)
+	if len(bx) != 6 {
+		t.Fatalf("%d name boxes, want 6", len(bx))
+	}
+	for i, box := range bx {
+		cx := (box.Min.X + box.Max.X) / 2
+		if got := nameListOver(list, cx); got != (i == 4) {
+			t.Errorf("P%d: name list open %v on the list frame", i+1, got)
+		}
+		for _, img := range []image.Image{before, picked} {
+			if nameListOver(img, cx) {
+				t.Errorf("P%d: a name list seen with none open", i+1)
+			}
+		}
+	}
+	// it is looked for over the name boxes of select screens only: none on
+	// any other select screen kept
+	css, _ := filepath.Glob("testdata/roster/css-*.jpg")
+	for _, f := range css {
+		if strings.Contains(f, "name-list") {
+			continue
+		}
+		img, _ := OpenFiles(f).Next()
+		for i, box := range nameBoxes(img) {
+			if nameListOver(img, (box.Min.X+box.Max.X)/2) {
+				t.Errorf("%s: a name list seen over P%d", f, i+1)
+			}
+		}
+	}
+	// and the frame after it closed, 5P under its cursor, is the select
+	// screen with its six boxes
+	if n := len(nameBoxes(picked)); n != 6 {
+		t.Errorf("%d name boxes after the list closed, want 6", n)
+	}
+
+	run := func(t *testing.T, o ocr.Engine) []core.Match {
+		c, _ := core.Open(":memory:")
+		t.Cleanup(func() { c.Close() })
+		was := append(slices.Clone(pickedSix[:4]), "みね", pickedSix[5])
+		for i, box := range bx {
+			if _, err := c.GetOrCreatePlayer(was[i]); err != nil {
+				t.Fatal(err)
+			}
+			if err := c.AddTemplate(KindRosterName, was[i], boxHash(before, box)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := c.GetOrCreatePlayer("やくしんじ"); err != nil {
+			t.Fatal(err)
+		}
+		w, err := NewWatcher(config.Default().Vision, c, t.TempDir(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if o != nil {
+			w.SetOCR(o)
+		}
+		at := time.Date(2026, 11, 29, 21, 7, 50, 0, time.Local)
+		w.SetClock(func() time.Time { return at })
+		step := func(img image.Image, n int) {
+			for i := 0; i < n; i++ {
+				w.Process(img)
+				at = at.Add(time.Second)
+			}
+		}
+		step(before, 8)
+		step(list, 2)
+		step(picked, 1)
+		step(officeFrame(t, "roster/hud-6p-name-picked.jpg"), 60)
+		step(officeFrame(t, "ready/ready-6p-name-picked.jpg"), 4)
+		step(officeFrame(t, "roster/hud-6p-name-picked.jpg"), 2)
+		w.Flush()
+		ms, _ := newestFirst(c)
+		for _, m := range ms {
+			for _, e := range m.Entries {
+				if e.PlayerName == "みね" {
+					t.Errorf("recorded P%d as みね, the name 5P changed", e.Port)
+				}
+			}
+		}
+		return ms
+	}
+	// 5P's box is under its cursor on the one frame after: what shows of
+	// it ("やく…んじ") names him when OCR reads it
+	t.Run("read", func(t *testing.T) {
+		ms := run(t, constantOCR("やくしんじ"))
+		if len(ms) != 1 {
+			t.Fatalf("recorded %d matches, want 1", len(ms))
+		}
+		ranks := []int{1, 6, 5, 2, 3, 4}
+		for _, e := range ms[0].Entries {
+			if e.PlayerName != pickedSix[e.Port-1] || e.Rank != ranks[e.Port-1] {
+				t.Errorf("P%d: %s %d位, want %s %d位", e.Port, e.PlayerName, e.Rank, pickedSix[e.Port-1], ranks[e.Port-1])
+			}
+		}
+	})
+	// and when nothing reads it, 5P is nobody: not recorded
+	t.Run("unread", func(t *testing.T) {
+		if ms := run(t, nil); len(ms) != 0 {
+			t.Errorf("recorded %d matches with 5P unread", len(ms))
+		}
+	})
 }
