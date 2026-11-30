@@ -270,6 +270,40 @@ func TestRenameAndMerge(t *testing.T) {
 	}
 }
 
+// A merge (and a rename) carries the select screen's templates too: left
+// under the old name, the next select screen named the merged-away player
+// again and the match recreated them (2026-11-30: けん merged into
+// やくしんじ, both kinds of select-box template still said けん).
+func TestMergeAndRenameCarryTheSelectScreenTemplates(t *testing.T) {
+	c := openTest(t)
+	for _, n := range []string{"ken", "Yakushinji"} {
+		if _, err := c.GetOrCreatePlayer(n); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, k := range []string{"name", "roster-name", "roster-text", "roster-char"} {
+		_ = c.AddTemplate(k, "ken", 42)
+	}
+	if err := c.MergePlayers("ken", "Yakushinji"); err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range []string{"name", "roster-name", "roster-text"} {
+		if ts, _ := c.Templates(k); len(ts) != 1 || ts[0].Label != "Yakushinji" {
+			t.Errorf("%s templates after the merge: %+v", k, ts)
+		}
+	}
+	// a fighter's portrait is labelled with a fighter, never a player
+	if ts, _ := c.Templates("roster-char"); len(ts) != 1 || ts[0].Label != "ken" {
+		t.Errorf("roster-char templates after the merge: %+v", ts)
+	}
+	if err := c.RenamePlayer("Yakushinji", "やくしんじ"); err != nil {
+		t.Fatal(err)
+	}
+	if ts, _ := c.Templates("roster-text"); len(ts) != 1 || ts[0].Label != "やくしんじ" {
+		t.Errorf("roster-text templates after the rename: %+v", ts)
+	}
+}
+
 func TestResetMatches(t *testing.T) {
 	c := openTest(t)
 	if _, err := c.RecordMatch(MatchInput{Entries: []EntryInput{e("A", "mario", 1, 1), e("B", "", 2, 2)}}); err != nil {

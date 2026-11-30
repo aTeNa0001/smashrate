@@ -106,7 +106,7 @@ func NewDetector(cfg config.VisionConfig, c *core.Core) (*Detector, error) {
 // Reload re-reads templates.
 func (d *Detector) Reload(c *core.Core) error {
 	ts := map[string][]core.Template{}
-	for _, kind := range []string{KindScreen, KindBand, KindChar, KindRank, KindName, KindRosterName, KindRosterChar} {
+	for _, kind := range []string{KindScreen, KindBand, KindChar, KindRank, KindName, KindRosterName, KindRosterChar, KindRosterText} {
 		list, err := c.Templates(kind)
 		if err != nil {
 			return err
@@ -116,6 +116,8 @@ func (d *Detector) Reload(c *core.Core) error {
 			list = usableScreens(list)
 		case KindName, KindRosterName:
 			list = uncontestedPlaceholders(seenTags(list), d.cfg.NameThreshold)
+		case KindRosterText:
+			list = uncontestedPlaceholders(list, textThreshold)
 		}
 		ts[kind] = list
 	}
@@ -238,6 +240,9 @@ func (d *Detector) classifyRank(sig uint64) (string, int, bool) {
 func (d *Detector) classify(kind string, h uint64, threshold int) (string, int, bool) {
 	if (kind == KindName || kind == KindRosterName) && !tagSeen(h) {
 		return "", 64, false // no tag text: matches every other blank tag
+	}
+	if kind == KindRosterText && h == 0 {
+		return "", 64, false // no text found in the box
 	}
 	best, bestDist := "", 65
 	d.mu.RLock()

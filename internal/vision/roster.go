@@ -28,6 +28,20 @@ import (
 // kept apart from the results screen's tags (another crop, another look).
 const KindRosterName = "roster-name"
 
+// KindRosterText is the select screen's name boxes again, hashed by their
+// text alone (textHash). The box hash also sees the box's pale fill and
+// the fighter name's black edge dipping into its top, which change with
+// the fighter: a one-letter tag (「あ」) is mostly fill, and on 2026-11-30
+// its box was unread under R.O.B. and King K. Rool and once taken for
+// いけす's, its own box hash 13 bits from every one of its 184 templates.
+// The text hash came out the same under every fighter.
+const KindRosterText = "roster-text"
+
+// textThreshold is how near a text hash must be to a learned one. One tag
+// measured 14 apart between two layouts (the glyph lands on other pixels),
+// 0-2 within one; different people's tags were 23 or more apart.
+const textThreshold = 10
+
 // RosterEntry is one port of the select screen.
 type RosterEntry struct {
 	Port int
@@ -424,7 +438,7 @@ func (w *Watcher) readRoster(frames []image.Image, uncovered [][]image.Image, wa
 	out := make([]RosterEntry, n)
 	for i := 0; i < n; i++ {
 		var crops, hiddenCrops, chars []image.Image
-		var hashes, portraits []uint64
+		var hashes, texts, portraits []uint64
 		var portraitOK []bool
 		for _, s := range byCount[n] {
 			box := s.boxes[i]
@@ -437,6 +451,7 @@ func (w *Watcher) readRoster(frames []image.Image, uncovered [][]image.Image, wa
 			}
 			crops = append(crops, Crop(s.img, nameCrop(box)))
 			hashes = append(hashes, boxHash(s.img, box))
+			texts = append(texts, textHash(s.img, box))
 		}
 		e := RosterEntry{Port: i + 1}
 		earlier := false
@@ -446,13 +461,14 @@ func (w *Watcher) readRoster(frames []image.Image, uncovered [][]image.Image, wa
 				if bx, hid := findNameBoxes(img); len(bx) == n && !hid[i] {
 					crops = append(crops, Crop(img, nameCrop(bx[i])))
 					hashes = append(hashes, boxHash(img, bx[i]))
+					texts = append(texts, textHash(img, bx[i]))
 					earlier = true
 				}
 			}
 		}
 		switch {
 		case len(crops) > 0:
-			e.Name, e.CPU = w.rosterName(crops, hashes)
+			e.Name, e.CPU = w.rosterName(crops, hashes, texts)
 			if earlier && e.CPU {
 				e.Name, e.CPU = w.knownNameIn(hiddenCrops), false
 			}
@@ -473,23 +489,79 @@ func (w *Watcher) readRoster(frames []image.Image, uncovered [][]image.Image, wa
 	return out
 }
 
-// rosterName resolves a name box (crops newest first): a learned box
-// first, else OCR (a known player, a default tag, or a new player when two
-// readings agree).
-func (w *Watcher) rosterName(crops []image.Image, hashes []uint64) (name string, cpu bool) {
+// rosterName resolves a name box (crops newest first, with their box and
+// text hashes): a learned text first, then a learned box, else OCR (a
+// known player, a default tag, or a new player when two readings agree).
+// A box match the text contradicts (the label's learned texts all far from
+// this one) is not taken: that is how 「あ」 became いけす. Whatever
+// resolves the box, its texts are learned under the answer.
+func (w *Watcher) rosterName(crops []image.Image, hashes, texts []uint64) (name string, cpu bool) {
+	answer := func(lbl string) (string, bool) {
+		for _, t := range texts {
+			w.learnText(lbl, t)
+		}
+		if strings.HasPrefix(lbl, "#") {
+			return "", true
+		}
+		return lbl, false
+	}
+	for _, t := range texts {
+		if lbl, _, ok := w.det.classify(KindRosterText, t, textThreshold); ok {
+			return answer(lbl)
+		}
+	}
 	for _, h := range hashes {
-		if lbl, _, ok := w.det.classify(KindRosterName, h, w.cfg.NameThreshold); ok {
-			if strings.HasPrefix(lbl, "#") {
-				return "", true
-			}
-			return lbl, false
+		if lbl, _, ok := w.det.classify(KindRosterName, h, w.cfg.NameThreshold); ok && !w.textDenies(lbl, texts) {
+			return answer(lbl)
 		}
 	}
 	name, created, placeholder := w.readTagAs(KindRosterName, crops, hashes, 2)
 	if created {
 		log.Printf("vision: select screen: new player %q", name)
 	}
-	return name, placeholder
+	switch {
+	case placeholder:
+		return answer(PlaceholderLabel)
+	case name != "":
+		return answer(name)
+	}
+	return "", false
+}
+
+// learnText remembers a box's text hash under a label unless it is known
+// already (within the threshold, as that label).
+func (w *Watcher) learnText(label string, t uint64) {
+	if t == 0 {
+		return
+	}
+	if lbl, _, ok := w.det.classify(KindRosterText, t, textThreshold); ok && lbl == label {
+		return
+	}
+	w.learn(KindRosterText, label, t)
+}
+
+// textDenies reports whether the boxes' texts rule out label: the label
+// has learned texts and every text read here is far from all of them.
+func (w *Watcher) textDenies(label string, texts []uint64) bool {
+	near, known, read := false, false, false
+	w.det.mu.RLock()
+	defer w.det.mu.RUnlock()
+	for _, t := range texts {
+		if t == 0 {
+			continue
+		}
+		read = true
+		for _, tp := range w.det.templates[KindRosterText] {
+			if tp.Label != label {
+				continue
+			}
+			known = true
+			if Hamming(tp.Hash, t) <= 2*textThreshold {
+				near = true
+			}
+		}
+	}
+	return read && known && !near
 }
 
 // rosterFighter is the fighter in one select box, its frames newest first
@@ -765,7 +837,7 @@ func (w *Watcher) rereadListed(roster []RosterEntry, s *selectShot) {
 			continue
 		}
 		var crops, hidden []image.Image
-		var hashes []uint64
+		var hashes, texts []uint64
 		for k := len(s.fresh[i]) - 1; k >= 0; k-- {
 			img := s.fresh[i][k]
 			bx, hid := findNameBoxes(img)
@@ -778,10 +850,11 @@ func (w *Watcher) rereadListed(roster []RosterEntry, s *selectShot) {
 			}
 			crops = append(crops, Crop(img, nameCrop(bx[i])))
 			hashes = append(hashes, boxHash(img, bx[i]))
+			texts = append(texts, textHash(img, bx[i]))
 		}
 		name, cpu := "", false
 		if len(crops) > 0 {
-			name, cpu = w.rosterName(crops, hashes)
+			name, cpu = w.rosterName(crops, hashes, texts)
 		} else {
 			name = w.knownNameIn(hidden)
 		}
@@ -873,3 +946,69 @@ func uniquePrefix(text string, names []string) string {
 // the results tags' white-text hash sees next to nothing in it; the
 // gradient hash sees the text whatever its colour.
 func boxHash(img image.Image, box image.Rectangle) uint64 { return DHash(img, nameCrop(box)) }
+
+// tagTextBox is the bounding box of the dark text inside a name box, in
+// frame coordinates (see maskBox); ok is false when too little shows.
+func tagTextBox(img image.Image, box image.Rectangle) (image.Rectangle, bool) {
+	r := nameCrop(box).Intersect(img.Bounds())
+	if r.Empty() {
+		return r, false
+	}
+	w, h := r.Dx(), r.Dy()
+	mask := make([]bool, w*h)
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			mask[y*w+x] = luma(img, r.Min.X+x, r.Min.Y+y) < tagTextLuma
+		}
+	}
+	tb, ok := maskBox(mask, w, h)
+	if ok && tb.Min.X <= 1 && tb.Max.X >= w-1 {
+		// dark from edge to edge: a cursor's outline over the box, not a
+		// name, which sits centred with fill on both sides
+		return image.Rectangle{}, false
+	}
+	return tb.Add(r.Min), ok
+}
+
+// tagTextLuma: darker than this is the tag's text (the box is pale, 165+).
+const tagTextLuma = 110
+
+// textHash hashes a name box by its text alone: an 8x8 grid over the
+// text's own bounding box, a cell set when more of it is ink than the
+// text's average. 0 when no text is found.
+func textHash(img image.Image, box image.Rectangle) uint64 {
+	tb, ok := tagTextBox(img, box)
+	if !ok {
+		return 0
+	}
+	var ink [64]float64
+	var total float64
+	cw, ch := float64(tb.Dx())/8, float64(tb.Dy())/8
+	for gy := 0; gy < 8; gy++ {
+		for gx := 0; gx < 8; gx++ {
+			x0, x1 := tb.Min.X+int(float64(gx)*cw), tb.Min.X+int(float64(gx+1)*cw)
+			y0, y1 := tb.Min.Y+int(float64(gy)*ch), tb.Min.Y+int(float64(gy+1)*ch)
+			x1, y1 = max(x1, x0+1), max(y1, y0+1)
+			n, on := 0, 0
+			for y := y0; y < y1; y++ {
+				for x := x0; x < x1; x++ {
+					if luma(img, x, y) < tagTextLuma {
+						on++
+					}
+					n++
+				}
+			}
+			ink[gy*8+gx] = float64(on) / float64(n)
+			total += ink[gy*8+gx]
+		}
+	}
+	mean := total / 64
+	var h uint64
+	for _, v := range ink {
+		h <<= 1
+		if v > mean {
+			h |= 1
+		}
+	}
+	return h
+}

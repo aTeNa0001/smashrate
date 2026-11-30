@@ -197,7 +197,7 @@ func (c *Core) RenamePlayer(oldName, newName string) error {
 	if _, err := tx.Exec(`UPDATE players SET name = ? WHERE id = ?`, newName, p.ID); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(`UPDATE vision_templates SET label = ? WHERE kind = 'name' AND label = ?`, newName, p.Name); err != nil {
+	if _, err := tx.Exec(`UPDATE vision_templates SET label = ? WHERE kind IN ('name', 'roster-name', 'roster-text') AND label = ?`, newName, p.Name); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -239,7 +239,7 @@ func (c *Core) MergePlayers(from, to string) error {
 			return err
 		}
 	}
-	if _, err := tx.Exec(`UPDATE vision_templates SET label = ? WHERE kind = 'name' AND label = ?`, dst.Name, src.Name); err != nil {
+	if _, err := tx.Exec(`UPDATE vision_templates SET label = ? WHERE kind IN ('name', 'roster-name', 'roster-text') AND label = ?`, dst.Name, src.Name); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(`DELETE FROM rating_states WHERE player_id = ?`, src.ID); err != nil {
@@ -1415,7 +1415,7 @@ func (c *Core) RemovePlayer(name string) error {
 		return err
 	}
 	defer tx.Rollback()
-	if _, err := tx.Exec(`DELETE FROM vision_templates WHERE kind = 'name' AND label = ?`, p.Name); err != nil {
+	if _, err := tx.Exec(`DELETE FROM vision_templates WHERE kind IN ('name', 'roster-name', 'roster-text') AND label = ?`, p.Name); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(`DELETE FROM rating_states WHERE player_id = ?`, p.ID); err != nil {

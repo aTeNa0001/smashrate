@@ -257,6 +257,11 @@ func teachSelect(c *core.Core, img image.Image, names, chars []string) (err erro
 		if err := c.AddTemplate(KindRosterName, n, boxHash(img, boxes[i])); err != nil {
 			return err
 		}
+		if t := textHash(img, boxes[i]); t != 0 {
+			if err := c.AddTemplate(KindRosterText, n, t); err != nil {
+				return err
+			}
+		}
 	}
 	return nil
 }
