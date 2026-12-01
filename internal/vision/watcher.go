@@ -627,6 +627,7 @@ func (w *Watcher) RunLoop(ctx context.Context, open func() (FrameSource, error))
 		}
 	}
 	var src FrameSource
+	ended := 0 // source ends in a row without going idle
 	for ctx.Err() == nil {
 		if src == nil {
 			s, err := open()
@@ -652,14 +653,33 @@ func (w *Watcher) RunLoop(ctx context.Context, open func() (FrameSource, error))
 			return
 		}
 		if !errors.Is(err, errIdle) {
-			log.Printf("vision: source ended: %v (restarting in 10s)", err)
+			ended++
+			if reportEnded(ended) {
+				log.Printf("vision: source ended: %v (restarting in 10s; %d times in a row)", err, ended)
+			}
+			if ended == endedHint {
+				// 2026-12-02: after the office move the capture board was
+				// unplugged, and this line repeated every 10 s saying nothing
+				log.Printf("vision: the capture keeps ending at once: is the capture board plugged in and the device name right? (`smashrate vision devices` lists what ffmpeg sees)")
+			}
 			if !retry() {
 				return
 			}
 			continue
 		}
+		ended = 0
 		src = w.idle(ctx, open)
 	}
+}
+
+// endedHint is how many source ends in a row (10 s apart) say the board is
+// not giving a picture at all.
+const endedHint = 3
+
+// reportEnded says whether the n-th source end in a row is logged: the
+// first few, then one every half hour (180 retries).
+func reportEnded(n int) bool {
+	return n <= endedHint || n%180 == 0
 }
 
 // idle waits for the picture to change. It returns an open source positioned

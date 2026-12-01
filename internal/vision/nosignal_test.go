@@ -90,3 +90,21 @@ func TestCaptureStopsWhileTheSwitchIsOff(t *testing.T) {
 		t.Error("still asleep after the Switch came back")
 	}
 }
+
+// 2026-12-02: with the capture board unplugged the source ended every 10 s
+// and logged each time. The first few ends are logged (the third with a
+// hint), then one every half hour.
+func TestARepeatedSourceEndIsLoggedSparingly(t *testing.T) {
+	logged := 0
+	for n := 1; n <= 360; n++ {
+		if reportEnded(n) {
+			logged++
+		}
+	}
+	if !reportEnded(1) || !reportEnded(endedHint) || reportEnded(endedHint+1) {
+		t.Errorf("the first %d ends must be logged, the next not", endedHint)
+	}
+	if logged != endedHint+2 {
+		t.Errorf("%d of an hour's 360 ends logged, want %d", logged, endedHint+2)
+	}
+}
