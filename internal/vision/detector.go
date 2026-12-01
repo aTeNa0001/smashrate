@@ -255,6 +255,23 @@ func (d *Detector) classify(kind string, h uint64, threshold int) (string, int, 
 	return best, bestDist, best != "" && bestDist <= threshold
 }
 
+// classifyUnique is classify that also refuses a hash two labels are
+// within threshold of: such a reading cannot tell them apart.
+func (d *Detector) classifyUnique(kind string, h uint64, threshold int) (string, int, bool) {
+	lbl, dist, ok := d.classify(kind, h, threshold)
+	if !ok {
+		return lbl, dist, ok
+	}
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	for _, t := range d.templates[kind] {
+		if t.Label != lbl && Hamming(t.Hash, h) <= threshold {
+			return lbl, dist, false
+		}
+	}
+	return lbl, dist, true
+}
+
 // ScreenMatch is how close a frame came to one layout's results-screen
 // template, for diagnosing "not a results screen".
 type ScreenMatch struct {

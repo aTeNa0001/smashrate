@@ -52,6 +52,10 @@ type RosterEntry struct {
 	// first, empty boxes left out), for learning the fighter once the
 	// results screen names it
 	portraits []uint64
+	// hashes and texts are the name box's box and text hashes on the frames
+	// read, for forgetting the templates that named it wrongly once the
+	// results screen settles who it was
+	hashes, texts []uint64
 }
 
 // selectBanner is the yellow mode banner (通常戦) at the top of the select
@@ -478,6 +482,7 @@ func (w *Watcher) readRoster(frames []image.Image, uncovered [][]image.Image, wa
 			// new one
 			e.Name = w.knownNameIn(hiddenCrops)
 		}
+		e.hashes, e.texts = hashes, texts
 		e.Char = w.rosterFighter(chars, portraits, portraitOK)
 		for k, ok := range portraitOK {
 			if ok {
@@ -493,8 +498,11 @@ func (w *Watcher) readRoster(frames []image.Image, uncovered [][]image.Image, wa
 // text hashes): a learned text first, then a learned box, else OCR (a
 // known player, a default tag, or a new player when two readings agree).
 // A box match the text contradicts (the label's learned texts all far from
-// this one) is not taken: that is how 「あ」 became いけす. Whatever
-// resolves the box, its texts are learned under the answer.
+// this one) is not taken: that is how 「あ」 became いけす. A text two
+// people's learned texts are both near decides nothing (2026-12-01: a
+// text of りょっぴ's learned as おつき, 1 bit from his box against 4 from
+// his own, named him おつき all night). Whatever resolves the box, its
+// texts are learned under the answer.
 func (w *Watcher) rosterName(crops []image.Image, hashes, texts []uint64) (name string, cpu bool) {
 	answer := func(lbl string) (string, bool) {
 		for _, t := range texts {
@@ -506,7 +514,7 @@ func (w *Watcher) rosterName(crops []image.Image, hashes, texts []uint64) (name 
 		return lbl, false
 	}
 	for _, t := range texts {
-		if lbl, _, ok := w.det.classify(KindRosterText, t, textThreshold); ok {
+		if lbl, _, ok := w.det.classifyUnique(KindRosterText, t, textThreshold); ok {
 			return answer(lbl)
 		}
 	}

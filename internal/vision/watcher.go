@@ -370,6 +370,23 @@ func (w *Watcher) checkRoster(s SlotReading, name string, placeholder bool, e Ro
 		// (an unread tag, name "", is the select screen's person: OCR
 		// reading nothing there either is no reason to drop them)
 		log.Printf("vision: P%d: the select screen had %q, the results tag reads %q: keeping %q", s.Port, e.Name, name, name)
+		// two readers against the select screen's templates: the ones that
+		// named this box are not e.Name's (2026-12-01: a text of りょっぴ's
+		// learned as おつき named him おつき on every select screen; the
+		// results kept him right, but a match they skipped went to おつき)
+		n := w.unlearnWithin(KindRosterText, e.Name, e.texts, textThreshold) +
+			w.unlearnWithin(KindRosterName, e.Name, e.hashes, w.cfg.NameThreshold)
+		if n > 0 {
+			log.Printf("vision: P%d: forgot %d of %s's select-screen templates that matched %s's box", s.Port, n, e.Name, name)
+		}
+		for _, t := range e.texts {
+			w.learnText(name, t)
+		}
+		for _, h := range e.hashes {
+			if lbl, _, ok := w.det.classify(KindRosterName, h, w.cfg.NameThreshold); !ok || lbl != name {
+				w.learn(KindRosterName, name, h)
+			}
+		}
 		return name, placeholder
 	case placeholder && alt != e.Name && read:
 		// (a CPU's tag reads as text, "CPU" or "コンピューター"; one OCR
@@ -401,6 +418,12 @@ func (w *Watcher) checkRoster(s SlotReading, name string, placeholder bool, e Ro
 // unlearn forgets the templates of kind labelled label that match any of
 // hashes, and says how many there were.
 func (w *Watcher) unlearn(kind, label string, hashes []uint64) int {
+	return w.unlearnWithin(kind, label, hashes, w.cfg.NameThreshold)
+}
+
+// unlearnWithin is unlearn with its own threshold (a select box's text
+// hashes have theirs). A zero hash, no text found, matches nothing.
+func (w *Watcher) unlearnWithin(kind, label string, hashes []uint64, threshold int) int {
 	ts, err := w.core.Templates(kind)
 	if err != nil {
 		return 0
@@ -411,7 +434,7 @@ func (w *Watcher) unlearn(kind, label string, hashes []uint64) int {
 			continue
 		}
 		for _, h := range hashes {
-			if Hamming(t.Hash, h) <= w.cfg.NameThreshold {
+			if h != 0 && Hamming(t.Hash, h) <= threshold {
 				if w.core.DeleteTemplate(t.ID) == nil {
 					n++
 				}

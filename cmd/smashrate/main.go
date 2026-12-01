@@ -660,6 +660,23 @@ func visionCmd(cfg config.Config, c *core.Core, args []string) error {
 		}
 		fmt.Printf("forgot %d templates learned since %s\n", n, t.Format(time.RFC3339))
 		return nil
+	case "drop":
+		// delete single templates by id (one learned under the wrong label;
+		// restart the server afterwards, it keeps its own copy)
+		if len(fs.Args()) == 0 {
+			return errors.New("usage: vision drop <template-id> ...")
+		}
+		for _, a := range fs.Args() {
+			id, err := strconv.ParseInt(a, 10, 64)
+			if err != nil {
+				return fmt.Errorf("not a template id: %q", a)
+			}
+			if err := c.DeleteTemplate(id); err != nil {
+				return err
+			}
+			fmt.Println("dropped template", id)
+		}
+		return nil
 	case "relabel":
 		// fix a page taught under the wrong label (screen and band templates)
 		if *from == "" || *to == "" {

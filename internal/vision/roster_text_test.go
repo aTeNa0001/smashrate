@@ -64,6 +64,69 @@ func TestAOneLetterTagIsKnownWhateverTheFighter(t *testing.T) {
 	}
 }
 
+// 2026-12-01 22:47-00:11: a text of りょっぴ's had been learned as おつき,
+// 1 bit from his box's text against 4 from his own, and every select
+// screen named him おつき. A text two people's texts are both near decides
+// nothing: the box decides.
+func TestATextNearTwoPeopleIsLeftToTheBox(t *testing.T) {
+	const text, box = uint64(0x00ff00ff0f0f3c3c), uint64(0x3c3c0f0f55aa55aa)
+	c, _ := core.Open(":memory:")
+	defer c.Close()
+	for _, n := range []string{"りょっぴ", "おつき"} {
+		if _, err := c.GetOrCreatePlayer(n); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_ = c.AddTemplate(KindRosterText, "りょっぴ", text^0xf)
+	_ = c.AddTemplate(KindRosterText, "おつき", text^1)
+	_ = c.AddTemplate(KindRosterName, "りょっぴ", box)
+	w, err := NewWatcher(config.Default().Vision, c, t.TempDir(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	crop := []image.Image{image.NewRGBA(image.Rect(0, 0, 40, 12))}
+	if name, cpu := w.rosterName(crop, []uint64{box}, []uint64{text}); name != "りょっぴ" || cpu {
+		t.Fatalf("read as %q (cpu %v), want りょっぴ", name, cpu)
+	}
+}
+
+// The results screen and OCR named りょっぴ where the select screen had
+// おつき: the select screen's templates that named his box are forgotten
+// and learned as his, おつき's own left alone.
+func TestSelectTemplatesTheResultsOverruleAreForgotten(t *testing.T) {
+	const text, box, tag = uint64(0x00ff00ff0f0f3c3c), uint64(0x3c3c0f0f55aa55aa), uint64(0x0f0f33cc0f0f33cc)
+	c, _ := core.Open(":memory:")
+	defer c.Close()
+	for _, n := range []string{"りょっぴ", "おつき"} {
+		if _, err := c.GetOrCreatePlayer(n); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_ = c.AddTemplate(KindRosterText, "おつき", text^1) // learned from りょっぴ's box
+	_ = c.AddTemplate(KindRosterText, "おつき", ^text)  // their own
+	_ = c.AddTemplate(KindRosterName, "おつき", box^1)
+	_ = c.AddTemplate(KindName, "りょっぴ", tag)
+	w, err := NewWatcher(config.Default().Vision, c, t.TempDir(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.SetOCR(constantOCR("りょっぴ"))
+	crop := []image.Image{image.NewRGBA(image.Rect(0, 0, 40, 12))}
+	e := RosterEntry{Port: 1, Name: "おつき", texts: []uint64{text}, hashes: []uint64{box}}
+	if name, _ := w.checkRoster(SlotReading{Port: 1}, "りょっぴ", false, e, crop, []uint64{tag}); name != "りょっぴ" {
+		t.Fatalf("got %q, want りょっぴ", name)
+	}
+	if lbl, _, ok := w.det.classify(KindRosterText, text, textThreshold); !ok || lbl != "りょっぴ" {
+		t.Errorf("his text now reads as %q (%v)", lbl, ok)
+	}
+	if lbl, _, ok := w.det.classify(KindRosterName, box, w.cfg.NameThreshold); !ok || lbl != "りょっぴ" {
+		t.Errorf("his box now reads as %q (%v)", lbl, ok)
+	}
+	if lbl, _, ok := w.det.classify(KindRosterText, ^text, textThreshold); !ok || lbl != "おつき" {
+		t.Errorf("おつき's own text now reads as %q (%v): forgotten too", lbl, ok)
+	}
+}
+
 // 2026-11-30 22:57: 「あ」's box under King K. Rool came within 6 bits of a
 // box template of いけす's, and with いけす in another box the match was
 // refused ("いけす appears twice"). A box match the text contradicts is not
