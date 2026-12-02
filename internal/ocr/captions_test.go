@@ -157,3 +157,33 @@ func TestShortCaptionReadingsNeedAnExactName(t *testing.T) {
 		}
 	}
 }
+
+
+// 2026-12-01/02: ぱん's KOOPA Jr. caption, its "Jr." half under the
+// placement numeral, read by Windows OCR on the live panels; Bowser's own
+// caption read a clean KOOPA in every variant.
+func TestKoopaWithAStrayGlyphIsKoopaJr(t *testing.T) {
+	for _, s := range []string{"KOOPA山", "KOOPA第", "kOOPA』", "KOOPA Jr.", "K00PA山"} {
+		if key, ok := MatchCharacter(s); !ok || key != "bowser_jr" {
+			t.Errorf("%q read as %q (%v), want bowser_jr", s, key, ok)
+		}
+	}
+	for _, s := range []string{"KOOPA", "BOWSER"} {
+		if key, ok := MatchCharacter(s); !ok || key != "bowser" {
+			t.Errorf("%q read as %q (%v), want bowser", s, key, ok)
+		}
+	}
+}
+
+// 2026-12-02 17:31 (#188): ぱん on Ludwig, a Bowser Jr. costume, captioned
+// LUDWIG, and the fighter went unread.
+func TestKoopalingCaptionsAreBowserJr(t *testing.T) {
+	for _, s := range []string{"LUDWIG", "LARRY", "WENDY", "IGGY", "MORTON", "LEMMY"} {
+		if key, ok := MatchCharacter(s); !ok || key != "bowser_jr" {
+			t.Errorf("%q read as %q (%v), want bowser_jr", s, key, ok)
+		}
+	}
+	if key, ok := MatchCharacter("ROY"); !ok || key != "roy" {
+		t.Errorf("ROY read as %q (%v), want roy", key, ok)
+	}
+}

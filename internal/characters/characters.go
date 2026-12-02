@@ -80,7 +80,9 @@ var All = []Character{
 	{"pac_man", "Pac-Man", "パックマン", []string{"pacman", "pac man"}},
 	{"robin", "Robin", "ルフレ", []string{"reflet"}},
 	{"shulk", "Shulk", "シュルク", nil},
-	{"bowser_jr", "Bowser Jr.", "クッパJr.", []string{"bowser jr", "jr", "クッパジュニア", "クッパjr", "koopa jr", "koopa jr."}},
+	// the Koopalings are Bowser Jr.'s other costumes, captioned by their own
+	// names (2026-12-02 #188: LUDWIG); ROY is left out, it is Roy's caption
+	{"bowser_jr", "Bowser Jr.", "クッパJr.", []string{"bowser jr", "jr", "クッパジュニア", "クッパjr", "koopa jr", "koopa jr.", "larry", "wendy", "iggy", "morton", "lemmy", "ludwig"}},
 	{"duck_hunt", "Duck Hunt", "ダックハント", []string{"ダクハン"}},
 	{"ryu", "Ryu", "リュウ", nil},
 	{"ken", "Ken", "ケン", nil},

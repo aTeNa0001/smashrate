@@ -664,7 +664,7 @@ func visionCmd(cfg config.Config, c *core.Core, args []string) error {
 		// delete single templates by id (one learned under the wrong label;
 		// restart the server afterwards, it keeps its own copy)
 		if len(fs.Args()) == 0 {
-			return errors.New("usage: vision drop <template-id> ...")
+			return errors.New("usage: vision drop <template-id> [<template-id> ...]")
 		}
 		for _, a := range fs.Args() {
 			id, err := strconv.ParseInt(a, 10, 64)

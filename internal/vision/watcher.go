@@ -450,18 +450,31 @@ func (w *Watcher) unlearnWithin(kind, label string, hashes []uint64, threshold i
 
 // readChar OCRs the fighter-name caption and learns its hash. The isolated
 // ink variant reads the bold Latin captions best, so it is tried first.
+// A bare KOOPA asks the other variants too: KOOPA Jr.'s "Jr." shows on
+// some of them only (see ocr.MatchCharacter), and a Bowser learned from a
+// Bowser Jr. panel names every later one Bowser.
 func (w *Watcher) readChar(crop image.Image, hash uint64) string {
 	if w.ocr == nil {
 		return ""
 	}
 	vs := ocr.Variants(crop)
+	found := ""
 	for i := len(vs) - 1; i >= 0; i-- {
-		if key, ok := ocr.MatchCharacter(w.recognizeCaption(vs[i])); ok {
-			w.learn(KindChar, key, hash)
-			return key
+		key, ok := ocr.MatchCharacter(w.recognizeCaption(vs[i]))
+		if !ok {
+			continue
 		}
+		if key == "bowser" {
+			found = key
+			continue
+		}
+		w.learn(KindChar, key, hash)
+		return key
 	}
-	return ""
+	if found != "" {
+		w.learn(KindChar, found, hash)
+	}
+	return found
 }
 
 // LastFrame returns the most recent frame seen (nil before the first) as an

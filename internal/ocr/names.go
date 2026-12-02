@@ -104,6 +104,9 @@ func MatchCharacter(text string) (string, bool) {
 	// live on 2026-11-21 an IKE caption misread short became Olimar (whose
 	// alias is "alph") and was learned. Under four characters only an exact
 	// name counts.
+	if koopaJr(joined) {
+		return "bowser_jr", true
+	}
 	resolve := characters.Resolve
 	if len([]rune(joined)) < 4 {
 		resolve = characters.ResolveExact
@@ -149,6 +152,17 @@ func MatchCharacter(text string) (string, bool) {
 		return best, true
 	}
 	return "", false
+}
+
+// koopaJr reports a KOOPA Jr. caption read with its "Jr." garbled. The
+// "Jr." is small and on the narrow panels half under the placement
+// numeral: Windows OCR reads it as one stray glyph after KOOPA ("KOOPA山",
+// "KOOPA第", "KOOPA』") or not at all, and the bare KOOPA made ぱん's
+// Bowser Jr. a Bowser in every match of 2026-12-01/02. Bowser's own
+// caption reads a clean KOOPA.
+func koopaJr(joined string) bool {
+	u := strings.ToUpper(digitsAsLetters.Replace(joined))
+	return strings.HasPrefix(u, "KOOPA") && len([]rune(u)) > len("KOOPA")
 }
 
 func isASCII(s string) bool {

@@ -90,6 +90,44 @@ func TestATextNearTwoPeopleIsLeftToTheBox(t *testing.T) {
 	}
 }
 
+// 2026-12-02 23:33 (#199): けんちゃな's text in the 2P box, before any text
+// of his own was learned, lay 7 bits from a text of おつき's and he was
+// recorded as おつき. A text only that near is asked of OCR, which reads
+// him; with OCR reading nothing (a one-letter tag) the text still decides.
+func TestANearTextOCRReadsAsSomeoneElseDecidesNothing(t *testing.T) {
+	img := Normalize(officeFrame(t, "roster/css-5p-crowded-text.jpg"))
+	boxes, hidden := findNameBoxes(img)
+	if len(boxes) != 5 || hidden[1] {
+		t.Fatalf("boxes %v hidden %v", boxes, hidden)
+	}
+	text := textHash(img, boxes[1])
+	if text == 0 {
+		t.Fatal("no text found in the 2P box")
+	}
+	for _, tc := range []struct {
+		ocr  string
+		want string
+	}{{"けんちゃな", "けんちゃな"}, {"", "おつき"}} {
+		c, _ := core.Open(":memory:")
+		for _, n := range []string{"けんちゃな", "おつき"} {
+			if _, err := c.GetOrCreatePlayer(n); err != nil {
+				t.Fatal(err)
+			}
+		}
+		_ = c.AddTemplate(KindRosterText, "おつき", text^0x7f) // 7 bits away
+		w, err := NewWatcher(config.Default().Vision, c, t.TempDir(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		w.SetOCR(constantOCR(tc.ocr))
+		crop := []image.Image{Crop(img, nameCrop(boxes[1]))}
+		if name, cpu := w.rosterName(crop, []uint64{boxHash(img, boxes[1])}, []uint64{text}); name != tc.want || cpu {
+			t.Errorf("OCR %q: read as %q (cpu %v), want %s", tc.ocr, name, cpu, tc.want)
+		}
+		c.Close()
+	}
+}
+
 // The results screen and OCR named りょっぴ where the select screen had
 // おつき: the select screen's templates that named his box are forgotten
 // and learned as his, おつき's own left alone.

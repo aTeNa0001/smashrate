@@ -39,8 +39,13 @@ const KindRosterText = "roster-text"
 
 // textThreshold is how near a text hash must be to a learned one. One tag
 // measured 14 apart between two layouts (the glyph lands on other pixels),
-// 0-2 within one; different people's tags were 23 or more apart.
+// 0-2 within one; different people's tags were 23 or more apart (but see
+// textSure: on 2026-12-02 five people's lay within 7-10 of けんちゃな's).
 const textThreshold = 10
+
+// textSure is how near a text hash decides alone; nearer than
+// textThreshold but farther than this, OCR may overrule it (rosterName).
+const textSure = 4
 
 // RosterEntry is one port of the select screen.
 type RosterEntry struct {
@@ -501,8 +506,14 @@ func (w *Watcher) readRoster(frames []image.Image, uncovered [][]image.Image, wa
 // this one) is not taken: that is how 「あ」 became いけす. A text two
 // people's learned texts are both near decides nothing (2026-12-01: a
 // text of りょっぴ's learned as おつき, 1 bit from his box against 4 from
-// his own, named him おつき all night). Whatever resolves the box, its
-// texts are learned under the answer.
+// his own, named him おつき all night). A text only near its label (more
+// than textSure bits) is asked of OCR first: when OCR reads another known
+// player there, the text decides nothing (2026-12-02 23:33: けんちゃな's
+// text, before any of his own was learned, lay 7 bits from おつき's and
+// within 10 of three more people's, and he was recorded as おつき; OCR,
+// which reads his tag, was never asked). A tag OCR cannot read (「あ」)
+// is still known by its text. Whatever resolves the box, its texts are
+// learned under the answer.
 func (w *Watcher) rosterName(crops []image.Image, hashes, texts []uint64) (name string, cpu bool) {
 	answer := func(lbl string) (string, bool) {
 		for _, t := range texts {
@@ -513,10 +524,23 @@ func (w *Watcher) rosterName(crops []image.Image, hashes, texts []uint64) (name 
 		}
 		return lbl, false
 	}
+	ocrName, ocrDone := "", false
+texts:
 	for _, t := range texts {
-		if lbl, _, ok := w.det.classifyUnique(KindRosterText, t, textThreshold); ok {
-			return answer(lbl)
+		lbl, d, ok := w.det.classifyUnique(KindRosterText, t, textThreshold)
+		if !ok {
+			continue
 		}
+		if d > textSure {
+			if !ocrDone {
+				ocrName, ocrDone = w.knownNameIn(crops), true
+			}
+			if ocrName != "" && ocrName != lbl {
+				log.Printf("vision: select screen: the box's text is near %s's (%d bits), OCR reads %s: not taken", lbl, d, ocrName)
+				break texts
+			}
+		}
+		return answer(lbl)
 	}
 	for _, h := range hashes {
 		if lbl, _, ok := w.det.classify(KindRosterName, h, w.cfg.NameThreshold); ok && !w.textDenies(lbl, texts) {
