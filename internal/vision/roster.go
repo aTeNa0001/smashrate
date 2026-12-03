@@ -386,6 +386,9 @@ func resolveFighter(text string) string {
 	if c, ok := characters.ResolveExact(n); ok {
 		return c.Key
 	}
+	if koopaJrName(n) {
+		return "bowser_jr"
+	}
 	best, bestD, ties := "", 99, 0
 	for _, c := range characters.All {
 		d := ocr.Levenshtein(n, ocr.NormalizeName(c.NameJA))
@@ -404,6 +407,17 @@ func resolveFighter(text string) string {
 		return best
 	}
 	return ""
+}
+
+// koopaJrName: クッパJr.'s name read with its "Jr." half there ("クッパJ",
+// "クッパジr"). Without this the one kana-or-letter away rule made it
+// クッパ, a single character from "クッパJ" (2026-12-03 #220: ぱん's
+// Bowser Jr. read as Bowser on the select screen, and two of his portraits
+// learned as Bowser's). A trailing digit is OCR noise (ルキナ1), not "Jr.".
+func koopaJrName(n string) bool {
+	rest, ok := strings.CutPrefix(n, "クッパ")
+	rest = strings.TrimRight(rest, "0123456789")
+	return ok && rest != "" && strings.ContainsAny(string([]rune(rest)[0]), "JjＪｊジ丿")
 }
 
 // readRoster reads the select screen from the latest frames that show it
@@ -616,12 +630,28 @@ func (w *Watcher) rosterFighter(crops []image.Image, portraits []uint64, ok []bo
 	if w.ocr == nil {
 		return ""
 	}
+	// a bare クッパ asks the other variants too: クッパJr.'s "Jr." is lost
+	// on some of them (see koopaJrName); and a Bowser Jr. read on any frame
+	// makes the Bowsers of the others his (Bowser's box never says Jr.)
 	reads := make([]string, len(crops))
 	for i, c := range crops {
 		for _, v := range ocr.Variants(c) {
-			if k := resolveFighter(w.recognize(v)); k != "" {
+			k := resolveFighter(w.recognize(v))
+			if k == "" {
+				continue
+			}
+			if reads[i] == "" || k == "bowser_jr" {
 				reads[i] = k
+			}
+			if k != "bowser" {
 				break
+			}
+		}
+	}
+	if slices.Contains(reads, "bowser_jr") {
+		for i, k := range reads {
+			if k == "bowser" {
+				reads[i] = "bowser_jr"
 			}
 		}
 	}
