@@ -415,6 +415,27 @@ func (w *Watcher) checkRoster(s SlotReading, name string, placeholder bool, e Ro
 	return e.Name, false
 }
 
+// rosterFor is the select screen's entry for results column i, without its
+// name when the results screen read that name on another column's tag: the
+// select screen took this box for someone already seated elsewhere, and
+// the column's own tag decides (2026-12-04 16:50: たいし's box read as
+// かねこ, whose tag the results showed on P2, and the 4-player match was
+// refused, "かねこ appears twice").
+func rosterFor(roster []RosterEntry, slots []SlotReading, i int) RosterEntry {
+	e := roster[i]
+	if e.Name == "" || e.CPU {
+		return e
+	}
+	for j, s := range slots {
+		if j != i && s.Name == e.Name && !s.Placeholder {
+			log.Printf("vision: P%d: the select screen had %q, whose tag the results show on P%d: reading the tag", slots[i].Port, e.Name, s.Port)
+			e.Name = ""
+			return e
+		}
+	}
+	return e
+}
+
 // unlearn forgets the templates of kind labelled label that match any of
 // hashes, and says how many there were.
 func (w *Watcher) unlearn(kind, label string, hashes []uint64) int {
@@ -1219,12 +1240,16 @@ func (w *Watcher) handleWith(img image.Image, samples []image.Image, r *Reading,
 				}
 			}
 		}
+		var re RosterEntry
+		if roster != nil {
+			re = rosterFor(roster, r.Slots, i)
+		}
 		if name == "" && !placeholder && roster != nil {
 			// unread here, but the select screen named this port
-			name, placeholder = roster[i].Name, roster[i].CPU
+			name, placeholder = re.Name, re.CPU
 		}
 		if roster != nil {
-			name, placeholder = w.checkRoster(s, name, placeholder, roster[i], tagCrops, hashes)
+			name, placeholder = w.checkRoster(s, name, placeholder, re, tagCrops, hashes)
 		}
 		if s.NameWeak && name != "" && !placeholder {
 			// one frame's vote: if OCR of the settled tag names someone
