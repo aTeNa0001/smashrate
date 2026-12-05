@@ -735,7 +735,7 @@ func (w *Watcher) noteSelect(img image.Image, now time.Time) {
 		w.selFrames, w.selSeen = nil, nil
 		w.selBoxes, w.selList = nil, nil
 	}
-	w.selAt = now
+	w.selAt, w.selSlept = now, 0
 	w.noteNameLists(img, now)
 	if len(w.selFrames) > 0 && now.Sub(w.selAdded) < rosterGap {
 		w.selFrames[len(w.selFrames)-1] = selFrame{img, now} // the newest stays the newest
@@ -834,14 +834,14 @@ type selectShot struct {
 
 // rosterMaxAge is how long before the results the select screen may have
 // been seen to count for this match: a long stock match plus the screens
-// around it.
+// around it. Time the Switch spent asleep in between does not count.
 const rosterMaxAge = 20 * time.Minute
 
 // selectFrames is a copy of the select screen kept when it was seen before
 // start and recently enough to be this match's, else nil. Capture
 // goroutine only.
 func (w *Watcher) selectFrames(start time.Time) *selectShot {
-	if len(w.selFrames) == 0 || w.selAt.After(start) || start.Sub(w.selAt) > rosterMaxAge {
+	if len(w.selFrames) == 0 || w.selAt.After(start) || start.Sub(w.selAt)-w.selSlept > rosterMaxAge {
 		return nil
 	}
 	cut := w.selAt.Add(-rosterSettle)

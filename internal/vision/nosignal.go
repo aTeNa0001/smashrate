@@ -87,7 +87,7 @@ func (w *Watcher) noSignal(img image.Image, now time.Time) bool {
 	}
 	if now.Sub(w.nsSince) >= noSignalAfter {
 		w.Flush()
-		w.asleep, w.sleepCheck = true, now
+		w.asleep, w.sleepCheck, w.asleepAt = true, now, now
 		w.mu.Lock()
 		w.stats.Asleep, w.stats.AsleepSince = true, now
 		w.mu.Unlock()
@@ -97,6 +97,16 @@ func (w *Watcher) noSignal(img image.Image, now time.Time) bool {
 
 // wake starts reading again: the Switch shows a picture.
 func (w *Watcher) wake(now time.Time) {
+	// The time asleep does not age the select screen seen before it: the
+	// ready page left up when the Switch went to sleep shows again when it
+	// wakes, hours later, and is still that select screen's match
+	// (2026-12-05 21:12: a 6-player ready page caught with 4 placements,
+	// the Switch asleep 6 s later, all 6 read at 23:28 with the roster
+	// thrown away as 2 hours old).
+	if !w.asleepAt.IsZero() && !w.selAt.IsZero() && w.asleepAt.After(w.selAt) {
+		w.selSlept += now.Sub(w.asleepAt)
+	}
+	w.asleepAt = time.Time{}
 	w.asleep, w.nsSince = false, time.Time{}
 	w.lastChange = now
 	w.mu.Lock()

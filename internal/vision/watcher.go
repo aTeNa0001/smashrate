@@ -89,6 +89,7 @@ type Watcher struct {
 	asleep     bool
 	nsSince    time.Time
 	sleepCheck time.Time
+	asleepAt   time.Time // when reading stopped for No Signal
 	// picture-change tracking for idling
 	lastHash   uint64
 	lastChange time.Time
@@ -102,6 +103,7 @@ type Watcher struct {
 	selBoxes                  []image.Rectangle // the name boxes, with no name list open
 	selList                   []time.Time       // by port of selBoxes: when its name list was last seen open
 	selAt, selAdded, selCheck time.Time
+	selSlept                  time.Duration // the Switch asleep since selAt (see selectFrames)
 }
 
 // burst is one appearance of the results screen: every reading made while
