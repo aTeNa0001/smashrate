@@ -89,6 +89,52 @@ func hueDist(a, b float64) float64 {
 // wider margin made a free-for-all tie between P3 and P5 a team battle.
 const sameTeamHue = 12
 
+// bannerHue is the colour of a ready column's READY FOR THE NEXT BATTLE
+// banner: the panel's colour, the team's in a team battle. Below it the
+// column is black (panelHue's band reads as grey there), so a ready page
+// with teammates tied was recorded as a free-for-all with ties
+// (2026-12-05 #266, 2026-12-06 #292). The banner slants and carries white
+// text: a third of the band being of one saturated colour is enough.
+func bannerHue(img image.Image, slot config.Slot) (hue float64, ok bool) {
+	b := img.Bounds()
+	c := slot.Char
+	r := Rect(b, config.Region{X: c.X + c.W*0.1, Y: 0.36, W: c.W * 0.8, H: 0.2})
+	var sx, sy float64
+	n, total := 0, 0
+	for y := r.Min.Y; y < r.Max.Y; y += 3 {
+		for x := r.Min.X; x < r.Max.X; x += 3 {
+			cr, cg, cb := rgbAt(img, x, y)
+			total++
+			h, s, v := hsv(cr, cg, cb)
+			if s < 0.5 || v < 0.35 {
+				continue
+			}
+			sx += math.Cos(h * math.Pi / 180)
+			sy += math.Sin(h * math.Pi / 180)
+			n++
+		}
+	}
+	if total == 0 || n*3 < total {
+		return 0, false
+	}
+	hue = math.Atan2(sy, sx) * 180 / math.Pi
+	if hue < 0 {
+		hue += 360
+	}
+	return hue, true
+}
+
+// columnHue is slot i's colour: its banner on a ready column, else its
+// results or detail panel (one frame can mix them).
+func columnHue(img image.Image, layout config.Layout, i int) (float64, bool) {
+	if readyColumn(img, layout.Slots[i]) {
+		if h, ok := bannerHue(img, layout.Slots[i]); ok {
+			return h, true
+		}
+	}
+	return panelHue(img, layout, i)
+}
+
 // tiesAreTeams reports whether the players sharing a placement are
 // teammates: every tied group's panels are coloured (not CPU grey) and of
 // one colour. Any tied pair of different colours, or of grey panels,
@@ -106,12 +152,12 @@ func tiesAreTeams(img image.Image, layout config.Layout, ranks []int) bool {
 			continue
 		}
 		tied = true
-		h0, ok := panelHue(img, layout, cols[0])
+		h0, ok := columnHue(img, layout, cols[0])
 		if !ok {
 			return false
 		}
 		for _, c := range cols[1:] {
-			h, ok := panelHue(img, layout, c)
+			h, ok := columnHue(img, layout, c)
 			if !ok || hueDist(h, h0) > sameTeamHue {
 				return false
 			}
