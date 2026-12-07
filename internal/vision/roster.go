@@ -446,6 +446,24 @@ func (w *Watcher) readRoster(frames []image.Image, uncovered [][]image.Image, wa
 			byCount[len(bx)] = append(byCount[len(bx)], seen{frames[k], bx, hid})
 		}
 	}
+	if want > 0 && len(byCount[want]) == 0 {
+		// no settled frame shows them all: one player's box was the colour
+		// menu (「カラー4」) to the end, and only "READY TO FIGHT" showed
+		// every box (2026-12-07 23:26: 3 players, 2 boxes on every settled
+		// frame, the match not recorded). The frames kept by port have it.
+		done := map[image.Image]bool{}
+		for _, fs := range uncovered {
+			for k := len(fs) - 1; k >= 0; k-- {
+				if done[fs[k]] {
+					continue
+				}
+				done[fs[k]] = true
+				if bx, hid := findNameBoxes(fs[k]); len(bx) == want {
+					byCount[want] = append(byCount[want], seen{fs[k], bx, hid})
+				}
+			}
+		}
+	}
 	n, most := 0, 0
 	for k, v := range byCount {
 		if len(v) > most || (len(v) == most && k > n) {

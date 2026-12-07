@@ -580,6 +580,48 @@ func TestTwoPlayersWideNameBoxesAreFound(t *testing.T) {
 	}
 }
 
+// 1P had the colour menu open over their name box (「カラー4」) on every
+// settled select frame, so they showed 2 boxes; only the "READY TO FIGHT"
+// frame, kept by port, showed all 3 (2026-12-07 23:26, a 3-player match not
+// recorded). With the match's count known, that frame names them.
+func TestAColourMenuToTheEndIsReadFromTheReadyToFightFrame(t *testing.T) {
+	menu := officeFrame(t, "roster/css-3p-colour-menu.jpg")
+	ready := officeFrame(t, "roster/css-3p-colour-menu-ready.jpg")
+	if n := len(nameBoxes(menu)); n != 2 {
+		t.Fatalf("%d name boxes with 1P's colour menu open, want 2", n)
+	}
+	names := []string{"あへ・っく", "みね", "ソルト"}
+	c, _ := core.Open(":memory:")
+	defer c.Close()
+	for _, n := range names {
+		if _, err := c.GetOrCreatePlayer(n); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfg := config.Default().Vision
+	if err := TeachPage(c, cfg, ready, 0, "", PageSelect, nil, nil, names); err != nil {
+		t.Fatal(err)
+	}
+	w, err := NewWatcher(cfg, c, t.TempDir(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	frames := []image.Image{menu, menu, menu, menu}
+	uncovered := [][]image.Image{{ready}, {ready}, {ready}}
+	if r := w.readRoster(frames, uncovered, 0); len(r) != 2 {
+		t.Fatalf("without the match's count: %d players, want the 2 the frames show", len(r))
+	}
+	r := w.readRoster(frames, uncovered, 3)
+	if len(r) != 3 {
+		t.Fatalf("%d players, want 3", len(r))
+	}
+	for i, n := range names {
+		if r[i].Name != n {
+			t.Errorf("P%d %q, want %q", i+1, r[i].Name, n)
+		}
+	}
+}
+
 // A results tag that reads as nobody (2026-11-27: a one-letter tag, "あ",
 // read as nothing on every frame) is the person the select screen named
 // there; it used to be kept as nobody, and the match was not recorded.
