@@ -346,13 +346,16 @@ func TestTheSelectScreenKnowsTaughtPortraits(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// 2s earlier: 3P's portrait without the cursor over it on the taught
-	// frame, 4P in another colour, 1P still fading in. 5P and 6P are known.
+	// 2s earlier: 4P in another colour, 1P still fading in. 5P and 6P are
+	// known, and so is 3P's Samus: its box is under a cursor on both frames
+	// and placed from the others' spacing, 17 px and 22 px left of where it
+	// is until the boxes' edges were taken where they are (2026-12-11), so
+	// the two portraits were not the same picture.
 	got := w.readRoster([]image.Image{earlier}, nil, 0)
 	if len(got) != 6 {
 		t.Fatalf("%d players, want 6", len(got))
 	}
-	want := []string{"", "", "", "", "king_k_rool", "dark_pit"}
+	want := []string{"", "", "samus", "", "king_k_rool", "dark_pit"}
 	for i, e := range got {
 		if e.Char != want[i] {
 			t.Errorf("P%d read as %q, want %q", i+1, e.Char, want[i])

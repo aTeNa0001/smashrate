@@ -125,6 +125,11 @@ func findNameBoxesAt(img image.Image, dy float64) (boxes []image.Rectangle, hidd
 		}
 		return 0, false
 	}
+	// starts are, per column, the rows of the top band where a dark stretch
+	// begins (not the band's first row: that one comes from above). See the
+	// top edge below.
+	bandTop, bandBottom := at(0.860), at(0.882)
+	starts := make([][]int, w)
 	// outlined: the box's black top and bottom edges at this column
 	outlined := make([]bool, w)
 	type run struct{ x0, x1, top, bottom int }
@@ -137,8 +142,27 @@ func findNameBoxesAt(img image.Image, dy float64) (boxes []image.Rectangle, hidd
 		if i < w {
 			var okT, okB bool
 			top, okT = darkIn(x, 0.860, 0.882)
-			bottom, okB = darkIn(x, 0.920, 0.936)
+			// (down to 0.928 and no further: the port panel's black frame
+			// begins at 0.930, lower beside the box, and with a dark portrait
+			// above and pale panel between, the columns beside a box passed
+			// for more of it. The box came out 15 px taller and wider than it
+			// is, no text was found in it, and its shape alone matched
+			// whoever's box had been learned that way: on 2026-12-10 22:43
+			// and 23:36 はるか on Donkey Kong was read as かねこ, one match
+			// recorded under his name and one, with かねこ "twice", not at
+			// all.)
+			bottom, okB = darkIn(x, 0.920, 0.928)
 			outlined[i] = okT && okB
+			if outlined[i] {
+				dark := true // the row above the band counts as dark: no start on the first row
+				for y := bandTop; y <= bandBottom; y++ {
+					d := luma(img, x, y) < 45
+					if d && !dark {
+						starts[i] = append(starts[i], y)
+					}
+					dark = d
+				}
+			}
 			// pale above or below the text (a glyph may cross one of the rows)
 			ok = outlined[i] && (light(x, at(0.884)) || light(x, at(0.918)))
 		}
@@ -178,6 +202,32 @@ func findNameBoxesAt(img image.Image, dy float64) (boxes []image.Rectangle, hidd
 	}
 	if len(full) < 2 {
 		return nil, nil
+	}
+	// The top edge: the row where the outline begins on most of the box's
+	// columns. The first dark row of the band at the box's first column was
+	// taken for it, and the fighter's name stands right above the box: the
+	// black around its letters, or a dark portrait, reaches into the band,
+	// and a box in four came out up to 15 px taller than it is (its portrait
+	// and its box hash then taken 15 px off). The outline is a straight
+	// line under all of that. Where everything above runs into it on every
+	// column, the first column's reading stands as before.
+	for k := range full {
+		r := &full[k]
+		votes := map[int]int{}
+		for i := r.x0; i < r.x1; i++ {
+			for _, y := range starts[i] {
+				votes[y]++
+			}
+		}
+		best, n := 0, 0
+		for y, v := range votes {
+			if v > n || (v == n && y > best) {
+				best, n = y, v
+			}
+		}
+		if n*5 >= r.x1-r.x0 {
+			r.top = best
+		}
 	}
 
 	// the spacing: the median of the steps between boxes, at their left and
