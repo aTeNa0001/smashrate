@@ -143,6 +143,9 @@ func (d *Detector) detectCardsOf(img image.Image, n int) (*Reading, bool) {
 		}
 		r.Slots = append(r.Slots, sr)
 	}
+	if n >= 3 && d.numeralBetweenCards(img, slots) {
+		return nil, false
+	}
 	if unread > 0 {
 		fillMissingRank(r)
 		for i := range r.Slots {
@@ -153,6 +156,31 @@ func (d *Detector) detectCardsOf(img image.Image, n int) (*Reading, bool) {
 		}
 	}
 	return r, true
+}
+
+// numeralBetweenCards reports a placement numeral where this page has
+// none: left of a card's own numeral, over its portrait. The card page of
+// five to eight players has narrower cards, and two or three of them can
+// stand where this page's bands, captions and numerals are: live on
+// 2026-12-08 22:52 a 7-player card page read as the 3-player one (its 3rd
+// and 2nd places under two of the numerals, the one between "inferred"),
+// and that one frame, a page with headers, outvoted twenty frames of the
+// 7-player ready page, so the match was not recorded. Those pages show
+// the other cards' numerals in between; this one never does. (Only asked
+// of three cards: beside the two of a 1-on-1 the blurred backdrop shows.)
+func (d *Detector) numeralBetweenCards(img image.Image, slots []cardSlot) bool {
+	left := 0.0
+	for _, c := range slots {
+		if w := c.Rank.X - left; w > 0.05 {
+			var sr SlotReading
+			d.readRank(img, config.Region{X: left, Y: 0, W: w, H: c.Rank.H}, &sr)
+			if sr.Rank > 0 {
+				return true
+			}
+		}
+		left = c.Rank.X + c.Rank.W
+	}
+	return false
 }
 
 // cardBand looks at a card's badge band: ok when it is a solid band (a
