@@ -510,6 +510,28 @@ func (w *Watcher) readChar(crop image.Image, hash uint64) string {
 	return found
 }
 
+// checkChar settles a fighter the caption's learned hash names against a
+// different one the select screen showed for the port: the caption is read
+// with OCR. A reading of another fighter is taken, and the templates that
+// named the caption wrongly are forgotten; no reading, or the same one,
+// keeps the hash's fighter (the select screen's can be one only hovered
+// before the last pick). KING K. ROOL's caption beside the DK emblem
+// hashes within a few bits of DONKEY KONG's: すがおー's King K. Rool was
+// recorded as Donkey Kong on 2026-12-10 (#375) and 12-11 (#381) while the
+// select screen had him right.
+func (w *Watcher) checkChar(port int, char, selected string, crop image.Image, hash uint64) string {
+	if selected == "" || selected == char || w.ocr == nil {
+		return char
+	}
+	alt := w.readChar(crop, hash)
+	if alt == "" || alt == char {
+		return char
+	}
+	n := w.unlearnWithin(KindChar, char, []uint64{hash}, w.cfg.CharThreshold)
+	log.Printf("vision: P%d: the caption matched %s, the select screen had %s, OCR reads %s: taking %s (forgot %d caption templates)", port, char, selected, alt, alt, n)
+	return alt
+}
+
 // LastFrame returns the most recent frame seen (nil before the first) as an
 // RGBA image ready for PNG encoding.
 func (w *Watcher) LastFrame() image.Image {
@@ -1307,6 +1329,8 @@ func (w *Watcher) handleWith(img image.Image, samples []image.Image, r *Reading,
 		char := s.Char
 		if char == "" {
 			char = w.readChar(Crop(img, charRect), s.CharHash)
+		} else if roster != nil {
+			char = w.checkChar(s.Port, char, roster[i].Char, Crop(img, charRect), s.CharHash)
 		}
 		if char != "" && roster != nil {
 			// the caption named the fighter: the select screen's portrait
