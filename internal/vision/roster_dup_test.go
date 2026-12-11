@@ -38,3 +38,36 @@ func TestASelectNameTheResultsSeatElsewhereIsNotTaken(t *testing.T) {
 		t.Errorf("a CPU seat lost: %+v", e)
 	}
 }
+
+// 2026-12-11 20:19 and 20:29: five players. The results tags of りょっぴ
+// (P5) and なり (P2) read as みね, whom the select screen had on P4 with
+// りょっぴ and なり in their own seats. P4 lost its name to them, its own tag
+// was unread, and neither match was recorded. A tag on a column the select
+// screen gave to someone else takes nobody's seat.
+func TestATagOnAnotherPersonsSeatDoesNotUnseatTheSelectName(t *testing.T) {
+	roster := []RosterEntry{
+		{Port: 1, Name: "あへ・っく"},
+		{Port: 2, Name: "なり"},
+		{Port: 3, Name: "やくしんじ", Char: "samus"},
+		{Port: 4, Name: "みね", Char: "bowser"},
+		{Port: 5, Name: "りょっぴ", Char: "king_k_rool"},
+	}
+	slots := []SlotReading{
+		{Port: 1, Rank: 3},
+		{Port: 2, Rank: 5, Name: "みね"},
+		{Port: 3, Rank: 4},
+		{Port: 4, Rank: 1},
+		{Port: 5, Rank: 2, Name: "みね"},
+	}
+	for i, want := range []string{"あへ・っく", "なり", "やくしんじ", "みね", "りょっぴ"} {
+		if got := rosterFor(roster, slots, i).Name; got != want {
+			t.Errorf("column %d: %q, want %q", i+1, got, want)
+		}
+	}
+	// the other column unnamed by the select screen: its tag does decide
+	roster[4] = RosterEntry{Port: 5}
+	roster[1] = RosterEntry{Port: 2, CPU: true}
+	if got := rosterFor(roster, slots, 3).Name; got != "" {
+		t.Errorf("with P2 and P5 unnamed on the select screen: %q, want the tag to decide", got)
+	}
+}

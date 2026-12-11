@@ -423,6 +423,13 @@ func (w *Watcher) checkRoster(s SlotReading, name string, placeholder bool, e Ro
 // the column's own tag decides (2026-12-04 16:50: たいし's box read as
 // かねこ, whose tag the results showed on P2, and the 4-player match was
 // refused, "かねこ appears twice").
+//
+// Not when the select screen seated a different person on that other
+// column: then it is the tag there that is in doubt, and checkRoster
+// settles it against its own box (2026-12-11 20:19 and 20:29: on the
+// 5-player panels りょっぴ's and なり's tags read as みね, whom the select
+// screen had on P4; P4 lost its name, its own tag was unread, and neither
+// match was recorded).
 func rosterFor(roster []RosterEntry, slots []SlotReading, i int) RosterEntry {
 	e := roster[i]
 	if e.Name == "" || e.CPU {
@@ -430,6 +437,9 @@ func rosterFor(roster []RosterEntry, slots []SlotReading, i int) RosterEntry {
 	}
 	for j, s := range slots {
 		if j != i && s.Name == e.Name && !s.Placeholder {
+			if j < len(roster) && roster[j].Name != "" && !roster[j].CPU && roster[j].Name != e.Name {
+				continue
+			}
 			log.Printf("vision: P%d: the select screen had %q, whose tag the results show on P%d: reading the tag", slots[i].Port, e.Name, s.Port)
 			e.Name = ""
 			return e
