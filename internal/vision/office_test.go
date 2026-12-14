@@ -228,6 +228,52 @@ func TestTheSameResultsAfterAPauseIsOneRecord(t *testing.T) {
 	}
 }
 
+// After a restart the play seen before it is forgotten: the same two
+// people with the other one winning, hours after the last record, is
+// another match and not that record read better (2026-12-12: #423 at
+// 05:35, two rematches, the Switch asleep on the last one's victory
+// screen, the PC restarted at 06:31; at the 16:51 wake the last match's
+// results replaced #423's). Minutes after the record it still corrects it
+// (a restart right after a record, its screen still up).
+func TestOtherPlacementsLongAfterARestartIsAnotherMatch(t *testing.T) {
+	c, w, f1, _ := setupBurst(t, 0)
+	layout, _ := w.cfg.Layout(2, "")
+	reading := func(first int) *Reading {
+		return &Reading{Players: 2, Page: PageResults, Layout: layout, Slots: []SlotReading{
+			{Port: 1, Rank: first, Name: "Taro", Char: "mario"}, {Port: 2, Rank: 3 - first, Name: "Hanako", Char: "link"}}}
+	}
+	restart := func(after time.Duration) *Watcher {
+		t.Helper()
+		w2, err := NewWatcher(w.cfg, c, t.TempDir(), func(string) {})
+		if err != nil {
+			t.Fatal(err)
+		}
+		at := time.Now().Add(after)
+		w2.now = func() time.Time { return at }
+		return w2
+	}
+	w.handle(f1, nil, reading(2)) // recorded now: Hanako won
+	restart(time.Minute).handle(f1, nil, reading(1))
+	ms, _ := c.Matches(10, 0)
+	if len(ms) != 1 {
+		t.Fatalf("a minute after the record: %d matches, want the one corrected", len(ms))
+	}
+	for _, e := range ms[0].Entries {
+		if e.Port == 1 && e.Rank != 1 {
+			t.Errorf("P1 placed %d after the correction, want 1", e.Rank)
+		}
+	}
+	restart(11*time.Hour).handle(f1, nil, reading(2))
+	if ms, _ = c.Matches(10, 0); len(ms) != 2 {
+		t.Fatalf("eleven hours after the record: %d matches, want 2", len(ms))
+	}
+	// the same placements as the last record is still that screen again
+	restart(12*time.Hour).handle(f1, nil, reading(2))
+	if ms, _ = c.Matches(10, 0); len(ms) != 2 {
+		t.Errorf("the last record's screen after a restart: %d matches, want 2", len(ms))
+	}
+}
+
 // A reading with no placement at all is not recorded and creates nobody:
 // a desktop or a transition the screen templates let through.
 func TestAReadingWithoutPlacementsCreatesNobody(t *testing.T) {

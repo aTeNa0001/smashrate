@@ -347,9 +347,10 @@ func TeachPage(c *core.Core, cfg config.VisionConfig, img image.Image, players i
 // and to keep as evidence. A burst seen only on the ready page has no
 // identity and cannot be recorded.
 func mergeBurst(b *burst) (merged *Reading, identity *burstEntry) {
+	refused := outvotedCounts(b)
 	for _, k := range b.order {
 		e := b.readings[k]
-		if e.reading.Page == PageReady {
+		if e.reading.Page == PageReady || refused[e.reading.Players] {
 			continue
 		}
 		// the results page wins over the detail page whatever the counts:
@@ -376,7 +377,11 @@ func mergeBurst(b *burst) (merged *Reading, identity *burstEntry) {
 		// the names come from the select screen (see roster.go); the most
 		// frequent reading decides the player count
 		for _, k := range b.order {
-			if e := b.readings[k]; identity == nil || e.count > identity.count {
+			e := b.readings[k]
+			if e.reading.Page != PageReady && refused[e.reading.Players] {
+				continue
+			}
+			if identity == nil || e.count > identity.count {
 				identity = e
 			}
 		}
@@ -454,6 +459,40 @@ func mergeBurst(b *burst) (merged *Reading, identity *burstEntry) {
 		m.Slots[i].Winner = m.Slots[i].Rank == 1
 	}
 	return &m, identity
+}
+
+// outvotedCounts are the player counts whose header pages (results, detail,
+// cards) are not this appearance's: seen for a frame or two while the ready
+// page of another player count was seen at least five times as often, and
+// five times or more. The ready page's count is its columns, which do not
+// move; a page with headers caught while its cards drop in can look like
+// another count's. Live 2026-12-12 16:57: the first frame of a 5-player
+// card page, two of its numerals not yet there, read as the 3-player card
+// page, and that one frame decided against 24 frames of the 5-player ready
+// page: the match was not recorded (2026-12-08 22:52 the same with seven
+// players, refused since by the numerals in between; here there were none).
+func outvotedCounts(b *burst) map[int]bool {
+	ready, shown := map[int]int{}, map[int]int{}
+	for _, k := range b.order {
+		e := b.readings[k]
+		if e.reading.Page == PageReady {
+			ready[e.reading.Players] += e.count
+		} else {
+			shown[e.reading.Players] += e.count
+		}
+	}
+	var refused map[int]bool
+	for p, n := range shown {
+		for q, m := range ready {
+			if q != p && m >= 5 && m >= 5*n {
+				if refused == nil {
+					refused = map[int]bool{}
+				}
+				refused[p] = true
+			}
+		}
+	}
+	return refused
 }
 
 // top is the key with the most votes (the smallest key on a tie, so the

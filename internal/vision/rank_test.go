@@ -61,6 +61,55 @@ func TestMergeBurstPrefersTheResultsPage(t *testing.T) {
 	}
 }
 
+// One frame read as another player count's card page does not decide
+// against the ready page seen many times (live 2026-12-12 16:57: the first
+// frame of a 5-player card page read as "cards:3", then 24 frames of the
+// 5-player ready page; the three "players" could not be named and the
+// match was not recorded). A header page of the ready page's own count, or
+// one seen about as often as it, still is the identity.
+func TestMergeBurstRefusesAnOutvotedPlayerCount(t *testing.T) {
+	now := time.Now()
+	cards := &Reading{Players: 3, Page: PageCards, Cards: true, Slots: []SlotReading{{Port: 1, Rank: 1}, {Port: 2, Rank: 2}, {Port: 3, Rank: 3}}}
+	ready := func(ranks ...int) *Reading {
+		r := &Reading{Players: len(ranks), Page: PageReady}
+		for i, rk := range ranks {
+			r.Slots = append(r.Slots, SlotReading{Port: i + 1, Rank: rk})
+		}
+		return r
+	}
+	b := &burst{readings: map[string]*burstEntry{
+		"cards":  {reading: cards, count: 1, last: now},
+		"early":  {reading: ready(4, 1, 0, 5, 0), count: 3, last: now.Add(time.Second)},
+		"ready5": {reading: ready(4, 1, 2, 5, 3), count: 21, last: now.Add(2 * time.Second)},
+	}, order: []string{"cards", "early", "ready5"}}
+	m, identity := mergeBurst(b)
+	if m == nil || m.Players != 5 || m.Page != PageReady || identity.reading.Page != PageReady {
+		t.Fatalf("merged = %v, want the 5-player ready page", m)
+	}
+	for i, want := range []int{4, 1, 2, 5, 3} {
+		if m.Slots[i].Rank != want {
+			t.Errorf("column %d placed %d, want %d", i+1, m.Slots[i].Rank, want)
+		}
+	}
+	// the results page of the same five, seen once, stays the identity
+	res := ready(4, 1, 2, 5, 3)
+	res.Page = PageResults
+	b.readings["res"] = &burstEntry{reading: res, count: 1, last: now}
+	b.order = append(b.order, "res")
+	if m, identity := mergeBurst(b); m.Players != 5 || identity.reading.Page != PageResults {
+		t.Errorf("with the 5-player results page: identity %v, want that page", identity.reading.Page)
+	}
+	// a 1-on-1 card page seen as often as a ready page is not refused
+	two := &Reading{Players: 2, Page: PageCards, Cards: true, Slots: []SlotReading{{Port: 1, Rank: 1}, {Port: 2, Rank: 2}}}
+	b = &burst{readings: map[string]*burstEntry{
+		"cards": {reading: two, count: 4, last: now},
+		"ready": {reading: ready(1, 2, 3), count: 6, last: now.Add(time.Second)},
+	}, order: []string{"cards", "ready"}}
+	if m, _ := mergeBurst(b); m.Players != 2 {
+		t.Errorf("a card page seen 4 times against 6: merged %d players, want 2", m.Players)
+	}
+}
+
 // A name read on one frame of many, the others knowing no name, is kept but
 // marked weak, to be confirmed by OCR (live 15:11: 1 of 12 frames named 1P
 // after another player); two frames, or a screen seen only briefly, decide

@@ -73,6 +73,11 @@ type Watcher struct {
 	lastPeople map[int]string // its entries that are people, not CPUs, by port
 	cooldown   time.Time
 	lastAt     time.Time // when its results screen appeared
+	// restored: the last match was read back from the database at start,
+	// not recorded by this process: what was played between it and the
+	// start is not known (see sameMatch)
+	restored   bool
+	restoredAt time.Time // when that match was played
 	// playTotal is how long a moving picture other than the results screen
 	// has been seen in all, playMarks the running total over time: the play
 	// between two results
@@ -178,6 +183,7 @@ func NewWatcher(cfg config.VisionConfig, c *core.Core, dataDir string, notify fu
 		}
 		w.lastSeen, w.lastPeople = placementKey(in)
 		w.lastMatch = ms[0].ID
+		w.restored, w.restoredAt = true, ms[0].PlayedAt
 	}
 	return w, nil
 }
@@ -1066,6 +1072,15 @@ func (w *Watcher) sameMatch(in core.MatchInput, at time.Time) (id int64, better,
 		// (2026-11-25, seven players with two tied 6th: one column unread on
 		// the first frames, its placement inferred as 7th, read as 6th a
 		// moment later, and recorded twice). The later reading replaces it.
+		// Not after a restart, unless the record is minutes old: the play
+		// seen before the restart is forgotten, and the same people may
+		// have played again. (2026-12-12: two 1-on-1 rematches after
+		// #423, the Switch asleep on the last one's victory screen, the PC
+		// restarted at 06:31; at the 16:51 wake that match's results, the
+		// other player winning, replaced #423's.)
+		if w.restored && at.Sub(w.restoredAt) > restoredFresh {
+			return 0, false, false
+		}
 		if played < playedEnough && len(people) >= 2 && len(people) == len(in.Entries) && maps.Equal(people, w.lastPeople) {
 			w.lastSeen = key
 			return w.lastMatch, true, true
@@ -1108,7 +1123,13 @@ func (w *Watcher) recorded(in core.MatchInput, id int64, at time.Time) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.lastSeen, w.lastMatch, w.lastPeople, w.lastAt, w.cooldown = key, id, people, at, at.Add(cd)
+	w.restored = false
 }
+
+// restoredFresh is how old a match read back at start may be for another
+// reading of the same people to still correct it (a restart right after a
+// record, its screen still up); see sameMatch.
+const restoredFresh = 5 * time.Minute
 
 // placementKey is a match's placements by port, and who of its entries
 // are people (not CPUs), by port.
