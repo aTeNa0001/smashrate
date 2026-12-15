@@ -272,6 +272,14 @@ func TestOtherPlacementsLongAfterARestartIsAnotherMatch(t *testing.T) {
 	if ms, _ = c.Matches(10, 0); len(ms) != 2 {
 		t.Errorf("the last record's screen after a restart: %d matches, want 2", len(ms))
 	}
+	// ... unless a victory screen came first: a rematch with the same
+	// winner (2026-12-15 23:31, after #486)
+	w3 := restart(13 * time.Hour)
+	w3.kitVictoryAt = w3.now().Add(-5 * time.Second)
+	w3.handle(f1, nil, reading(2))
+	if ms, _ = c.Matches(10, 0); len(ms) != 3 {
+		t.Errorf("a victory screen, then the last record's placements, after a restart: %d matches, want 3", len(ms))
+	}
 }
 
 // A reading with no placement at all is not recorded and creates nobody:

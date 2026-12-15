@@ -1066,6 +1066,16 @@ func (w *Watcher) sameMatch(in core.MatchInput, at time.Time) (id int64, better,
 	if w.lastMatch == 0 || (!at.Before(w.cooldown) && played >= playedEnough) {
 		return 0, false, false
 	}
+	if w.restored && !w.kitVictoryAt.IsZero() && !w.kitVictoryAt.After(at) {
+		// A victory screen since the start, and the last record was made
+		// before it: its results screen comes after its victory screen, so
+		// this one ended a later match, whatever the placements.
+		// (2026-12-15: #486 at 23:16, a rematch with the same winner, the
+		// Switch asleep on its victory screen at 23:19, the server
+		// restarted at 23:29; at the 23:31 wake the rematch's results were
+		// taken for #486's.)
+		return 0, false, false
+	}
 	if key != w.lastSeen {
 		// Other placements, but the very same people on the very same ports
 		// and no match played since: the same screen read again, better
