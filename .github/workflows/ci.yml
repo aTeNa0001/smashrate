@@ -20,6 +20,7 @@ jobs:
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version-file: go.mod
+          check-latest: true # the runner's cached Go lags behind security patch releases
       - run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
       - run: go vet ./...
       - run: go test -race -count=1 -coverprofile=coverage.out -covermode=atomic ./...
@@ -39,6 +40,7 @@ jobs:
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version-file: go.mod
+          check-latest: true # the runner's cached Go lags behind security patch releases
       - run: go test -count=1 ./...
 
   # a longer random walk over the whole web surface than the default test
@@ -49,6 +51,7 @@ jobs:
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version-file: go.mod
+          check-latest: true # the runner's cached Go lags behind security patch releases
       - name: 3000 random requests, three seeds
         run: |
           for seed in 1 7 42; do
@@ -71,6 +74,7 @@ jobs:
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version-file: go.mod
+          check-latest: true # the runner's cached Go lags behind security patch releases
       - run: go test -run=^$ -fuzz=^${{ matrix.target.name }}$ -fuzztime=45s ${{ matrix.target.pkg }}
       - name: keep any crasher the fuzzer found
         if: failure()
@@ -87,5 +91,6 @@ jobs:
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version-file: go.mod
+          check-latest: true # the runner's cached Go lags behind security patch releases
       - run: go run honnef.co/go/tools/cmd/staticcheck@latest ./...
       - run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
