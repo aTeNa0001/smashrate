@@ -107,6 +107,7 @@ func (w *Watcher) wake(now time.Time) {
 		w.selSlept += now.Sub(w.asleepAt)
 	}
 	w.asleepAt = time.Time{}
+	w.awayAt = time.Time{} // the time asleep is counted above, not as away too
 	w.asleep, w.nsSince = false, time.Time{}
 	w.lastChange = now
 	w.mu.Lock()

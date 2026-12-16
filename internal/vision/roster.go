@@ -803,7 +803,7 @@ func (w *Watcher) noteSelect(img image.Image, now time.Time) {
 		w.selFrames, w.selSeen = nil, nil
 		w.selBoxes, w.selList = nil, nil
 	}
-	w.selAt, w.selSlept = now, 0
+	w.selAt, w.selSlept, w.selArea = now, 0, img.Bounds()
 	w.noteNameLists(img, now)
 	if len(w.selFrames) > 0 && now.Sub(w.selAdded) < rosterGap {
 		w.selFrames[len(w.selFrames)-1] = selFrame{img, now} // the newest stays the newest
@@ -902,8 +902,31 @@ type selectShot struct {
 
 // rosterMaxAge is how long before the results the select screen may have
 // been seen to count for this match: a long stock match plus the screens
-// around it. Time the Switch spent asleep in between does not count.
+// around it. Time the Switch spent asleep in between does not count, nor
+// time the capture showed another machine (see noteAway).
 const rosterMaxAge = 20 * time.Minute
+
+// noteAway counts the time the capture shows another machine's picture as
+// time away from the select screen, like the time asleep: the console's
+// picture sits inside a black border (see area.go) and this one fills the
+// frame. now is a frame that is not No Signal. The time between two such
+// frames counts whole (the capture pauses on a still desktop). A console
+// set to fill the frame is never away: everything counts, as before.
+// (2026-12-16: a team battle's select screen at 18:00, the Switch asleep on
+// its victory screen at 18:04, the input on someone's Mac for two hours of
+// the three until the 21:17 wake; the ready page was then read with the
+// select screen thrown away as too old.) Capture goroutine only.
+func (w *Watcher) noteAway(now time.Time) {
+	bordered := !w.selArea.Empty() && w.selArea != w.area.size
+	if w.selAt.IsZero() || !bordered || !w.area.whole {
+		w.awayAt = time.Time{}
+		return
+	}
+	if !w.awayAt.IsZero() {
+		w.selSlept += now.Sub(w.awayAt)
+	}
+	w.awayAt = now
+}
 
 // selectFrames is a copy of the select screen kept when it was seen before
 // start and recently enough to be this match's, else nil. Capture

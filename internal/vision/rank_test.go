@@ -108,6 +108,24 @@ func TestMergeBurstRefusesAnOutvotedPlayerCount(t *testing.T) {
 	if m, _ := mergeBurst(b); m.Players != 2 {
 		t.Errorf("a card page seen 4 times against 6: merged %d players, want 2", m.Players)
 	}
+	if !mixedCounts(b) {
+		t.Error("a burst of 2- and 3-player readings is not held back as mixed")
+	}
+}
+
+// A burst whose readings are all of one player count is not held back
+// (2026-12-16 22:01 is the other case: "cards:3" then the 6-player ready
+// page, recorded at its second frame).
+func TestMixedCounts(t *testing.T) {
+	r := func(players int, page string) *burstEntry {
+		return &burstEntry{reading: &Reading{Players: players, Page: page}, count: 1}
+	}
+	if mixedCounts(&burst{readings: map[string]*burstEntry{"a": r(6, PageResults), "b": r(6, PageReady)}}) {
+		t.Error("the results and the ready page of six: held back as mixed")
+	}
+	if !mixedCounts(&burst{readings: map[string]*burstEntry{"a": r(3, PageCards), "b": r(6, PageReady)}}) {
+		t.Error("a 3-player card page and a 6-player ready page: not mixed")
+	}
 }
 
 // A name read on one frame of many, the others knowing no name, is kept but

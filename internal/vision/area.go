@@ -155,6 +155,7 @@ type areaTracker struct {
 	area      image.Rectangle // zero until known
 	candidate image.Rectangle
 	seen      int
+	whole     bool // the latest frame had picture at a side edge of the frame
 }
 
 const areaConfirm = 5
@@ -164,6 +165,10 @@ func (t *areaTracker) frame(img image.Image) image.Image {
 	if b := img.Bounds(); b != t.size {
 		*t = areaTracker{size: b}
 	}
+	// picture up to the left or the right edge: no console's border (a
+	// desktop's dark side bar or menu bar may make the other sides black)
+	left, right, _, _ := margins(img)
+	t.whole = left <= img.Bounds().Dx()/200+2 || right <= img.Bounds().Dx()/200+2
 	if r, ok := ActiveArea(img); ok {
 		if near(r, t.candidate) {
 			t.seen++

@@ -108,7 +108,9 @@ type Watcher struct {
 	selBoxes                  []image.Rectangle // the name boxes, with no name list open
 	selList                   []time.Time       // by port of selBoxes: when its name list was last seen open
 	selAt, selAdded, selCheck time.Time
-	selSlept                  time.Duration // the Switch asleep since selAt (see selectFrames)
+	selSlept                  time.Duration   // the Switch asleep, or another machine shown, since selAt (see selectFrames)
+	selArea                   image.Rectangle // the picture's area when the select screen was seen
+	awayAt                    time.Time       // the latest frame, when it was another machine's (see noteAway)
 }
 
 // burst is one appearance of the results screen: every reading made while
@@ -849,6 +851,7 @@ func (w *Watcher) Process(img image.Image) {
 		w.mu.Unlock()
 		return
 	}
+	w.noteAway(now)
 	h := DHash(img, img.Bounds())
 	w.mu.Lock()
 	w.lastFrame = img
@@ -900,12 +903,31 @@ func (w *Watcher) Process(img image.Image) {
 	if settle <= 0 {
 		settle = 1500 * time.Millisecond
 	}
-	if m, _ := mergeBurst(b); !b.recorded && now.Sub(b.start) >= settle && ranksComplete(m) {
+	if m, _ := mergeBurst(b); !b.recorded && now.Sub(b.start) >= settle && ranksComplete(m) && !mixedCounts(b) {
 		// the panels have settled: record now rather than waiting for the
 		// screen to go away (which may take as long as the players like)
 		w.record(b)
 		b.recorded = true
 	}
+}
+
+// mixedCounts tells whether the burst holds readings of more than one
+// player count: one of them is a misreading, and which one is only clear
+// once the screen has gone (see outvotedCounts), so such a burst is not
+// recorded early. (2026-12-16 22:01: the first frame of a 6-player card
+// page read as "cards:3" with all three placements, the 6-player ready
+// page from the next frame on; the burst was recorded at the second frame
+// as a 3-player match nobody could be named in, and the ready page's
+// fifteen frames came too late.)
+func mixedCounts(b *burst) bool {
+	n := 0
+	for _, e := range b.readings {
+		if n != 0 && e.reading.Players != n {
+			return true
+		}
+		n = e.reading.Players
+	}
+	return false
 }
 
 // Flush ends the current appearance of the results screen: the status page
