@@ -38,7 +38,7 @@ func setupBurst(t *testing.T, step time.Duration) (*core.Core, *Watcher, *image.
 		t.Fatal(err)
 	}
 	clock := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
-	w.now = func() time.Time { clock = clock.Add(step); return clock }
+	w.now = steppingClock(clock, step)
 	return c, w, f1, &msgs
 }
 
@@ -60,11 +60,11 @@ func TestBurstRecordsAScreenShownForOneFrame(t *testing.T) {
 	c, w, f1, msgs := setupBurst(t, 250*time.Millisecond)
 	w.Process(noise())
 	w.Process(f1) // visible for a single frame
-	if ms, _ := c.Matches(10, 0); len(ms) != 0 {
+	if ms, _ := newestFirst(c); len(ms) != 0 {
 		t.Fatal("nothing should be recorded while the screen may still be animating")
 	}
 	gone(w) // gone: record now
-	ms, _ := c.Matches(10, 0)
+	ms, _ := newestFirst(c)
 	if len(ms) != 1 || ms[0].Entries[0].PlayerName != "Taro" {
 		t.Fatalf("expected the single-frame screen to be recorded: %+v msgs=%v", ms, *msgs)
 	}
@@ -77,7 +77,7 @@ func TestBurstRecordsAScreenShownForOneFrame(t *testing.T) {
 	w.Process(f1)
 	w.Process(f1)
 	gone(w)
-	if ms, _ := c.Matches(10, 0); len(ms) != 1 {
+	if ms, _ := newestFirst(c); len(ms) != 1 {
 		t.Fatalf("cooldown should suppress the repeat, got %d", len(ms))
 	}
 }
@@ -90,14 +90,14 @@ func TestBurstPicksTheSettledReadingAndSettles(t *testing.T) {
 	w.Process(animating)
 	w.Process(f1)
 	w.Process(f1)
-	if ms, _ := c.Matches(10, 0); len(ms) != 0 {
+	if ms, _ := newestFirst(c); len(ms) != 0 {
 		t.Fatal("too early")
 	}
 	w.Process(f1) // 1.5 s since the burst started: settle and record
 	w.Process(f1)
 	w.Process(f1)
 	w.Process(f1)
-	ms, _ := c.Matches(10, 0)
+	ms, _ := newestFirst(c)
 	if len(ms) != 1 {
 		t.Fatalf("expected 1 match after settling, got %d", len(ms))
 	}
@@ -120,7 +120,7 @@ func TestBurstRecordsALongScreenOnce(t *testing.T) {
 		w.Process(other)
 	}
 	gone(w)
-	ms, _ := c.Matches(10, 0)
+	ms, _ := newestFirst(c)
 	if len(ms) != 1 {
 		t.Fatalf("one appearance of the screen must give one match, got %d", len(ms))
 	}
@@ -134,7 +134,7 @@ func TestBurstHonoursStableFrames(t *testing.T) {
 	w.cfg.StableFrames = 2
 	w.Process(f1)
 	gone(w)
-	if ms, _ := c.Matches(10, 0); len(ms) != 0 {
+	if ms, _ := newestFirst(c); len(ms) != 0 {
 		t.Fatal("one frame is below stable_frames = 2")
 	}
 	if len(*msgs) != 1 || !strings.Contains((*msgs)[0], "stable_frames") {
@@ -194,14 +194,14 @@ func TestRunLoopIdlesAndResumes(t *testing.T) {
 	go func() { w.RunLoop(ctx, open); close(done) }()
 	deadline := time.Now().Add(15 * time.Second)
 	for time.Now().Before(deadline) {
-		if ms, _ := c.Matches(10, 0); len(ms) == 1 {
+		if ms, _ := newestFirst(c); len(ms) == 1 {
 			break
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
 	cancel()
 	<-done
-	ms, _ := c.Matches(10, 0)
+	ms, _ := newestFirst(c)
 	if len(ms) != 1 {
 		t.Fatalf("the screen shown after resuming should be recorded, got %d matches", len(ms))
 	}
@@ -232,7 +232,7 @@ func TestBurstSurvivesADroppedFrame(t *testing.T) {
 	w.Process(f1)
 	w.Process(f1)
 	gone(w)
-	ms, _ := c.Matches(10, 0)
+	ms, _ := newestFirst(c)
 	if len(ms) != 1 {
 		t.Fatalf("a dropped frame split the appearance: %d matches, msgs=%v", len(ms), *msgs)
 	}
@@ -240,20 +240,22 @@ func TestBurstSurvivesADroppedFrame(t *testing.T) {
 		t.Fatalf("the appearance should span the gap: %+v", st)
 	}
 	// a longer gap is a real disappearance; the same result shown again
-	// within the cooldown is still one match, and after the cooldown it is
-	// a new match
+	// within the cooldown is still one match, and after the cooldown, a
+	// match played in between (a moving picture), it is a new match
 	gone(w)
 	w.Process(f1)
 	gone(w)
-	if ms, _ := c.Matches(10, 0); len(ms) != 1 {
+	if ms, _ := newestFirst(c); len(ms) != 1 {
 		t.Fatalf("repeat within cooldown: %d", len(ms))
 	}
 	for i := 0; i < 61*4; i++ { // cooldown_seconds = 60 at 250 ms per frame
-		w.Process(noise())
+		img := image.NewRGBA(image.Rect(0, 0, 640, 360))
+		paint(img, img.Bounds(), int64(5000+i))
+		w.Process(img)
 	}
 	w.Process(f1)
 	gone(w)
-	if ms, _ := c.Matches(10, 0); len(ms) != 2 {
+	if ms, _ := newestFirst(c); len(ms) != 2 {
 		t.Fatalf("after the cooldown the next game must be recorded: %d", len(ms))
 	}
 }
@@ -298,7 +300,7 @@ func TestUnknownTagIsReadOnSeveralFrames(t *testing.T) {
 	w.Process(a)
 	w.Process(b)
 	gone(w)
-	ms, _ := c.Matches(10, 0)
+	ms, _ := newestFirst(c)
 	if len(ms) != 1 {
 		t.Fatalf("expected the match, got %d; msgs=%v", len(ms), *msgs)
 	}
@@ -320,7 +322,7 @@ func TestCPUColumnIsRecordedUnrated(t *testing.T) {
 	_ = w.Reload()
 	w.Process(f)
 	gone(w)
-	ms, _ := c.Matches(10, 0)
+	ms, _ := newestFirst(c)
 	if len(ms) != 1 {
 		t.Fatalf("expected the CPU match to be recorded, got %d; msgs=%v", len(ms), *msgs)
 	}
@@ -357,7 +359,7 @@ func TestVoteMergesIdentificationAcrossFrames(t *testing.T) {
 	w.Process(f1)
 	w.Process(unknownTag) // the unidentified reading is seen last and as often
 	gone(w)
-	ms, _ := c.Matches(10, 0)
+	ms, _ := newestFirst(c)
 	if len(ms) != 1 {
 		t.Fatalf("expected the match, got %d; msgs=%v", len(ms), *msgs)
 	}
@@ -372,7 +374,7 @@ func TestRecordedMatchKeepsItsScreen(t *testing.T) {
 	c, w, f1, _ := setupBurst(t, 250*time.Millisecond)
 	w.Process(f1)
 	gone(w)
-	ms, _ := c.Matches(10, 0)
+	ms, _ := newestFirst(c)
 	if len(ms) != 1 {
 		t.Fatal("no match")
 	}
@@ -428,16 +430,16 @@ func TestDetailAndReadyPagesMergeIntoOneMatch(t *testing.T) {
 		t.Fatal(err)
 	}
 	clock := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
-	w.now = func() time.Time { clock = clock.Add(100 * time.Millisecond); return clock }
+	w.now = steppingClock(clock, 100*time.Millisecond)
 	w.Process(detail)
 	w.Process(detail)
-	if ms, _ := c.Matches(10, 0); len(ms) != 0 {
+	if ms, _ := newestFirst(c); len(ms) != 0 {
 		t.Fatal("no placements yet: nothing may be recorded")
 	}
 	for i := 0; i < 20; i++ { // 2 s of the ready page: placements known, settle passes
 		w.Process(ready)
 	}
-	ms, _ := c.Matches(10, 0)
+	ms, _ := newestFirst(c)
 	if len(ms) != 1 {
 		t.Fatalf("expected one match, got %d; msgs=%v", len(ms), msgs)
 	}
@@ -453,7 +455,21 @@ func TestDetailAndReadyPagesMergeIntoOneMatch(t *testing.T) {
 	for i := 0; i < 3; i++ {
 		w.Process(noise())
 	}
-	if ms, _ := c.Matches(10, 0); len(ms) != 1 {
+	if ms, _ := newestFirst(c); len(ms) != 1 {
 		t.Fatalf("the appearance must be recorded once, got %d", len(ms))
+	}
+}
+
+// steppingClock is a fake clock that advances step on every reading. It is
+// safe to read from the capture loop and the record worker at once, as
+// time.Now is.
+func steppingClock(start time.Time, step time.Duration) func() time.Time {
+	var mu sync.Mutex
+	clock := start
+	return func() time.Time {
+		mu.Lock()
+		defer mu.Unlock()
+		clock = clock.Add(step)
+		return clock
 	}
 }

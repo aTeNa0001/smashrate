@@ -99,12 +99,24 @@ func MatchCharacter(text string) (string, bool) {
 	if joined == "" {
 		return "", false
 	}
-	if ch, ok := characters.Resolve(joined); ok {
+	// characters.Resolve also takes a unique prefix (typing "mar" for
+	// Marth); a garbled OCR fragment must not: "E" was Steve, "N" Ness, and
+	// live on 2026-11-21 an IKE caption misread short became Olimar (whose
+	// alias is "alph") and was learned. Under four characters only an exact
+	// name counts.
+	if koopaJr(joined) {
+		return "bowser_jr", true
+	}
+	resolve := characters.Resolve
+	if len([]rune(joined)) < 4 {
+		resolve = characters.ResolveExact
+	}
+	if ch, ok := resolve(joined); ok {
 		return ch.Key, true
 	}
 	// captions are all letters: digits are misread letters (F0X, 5ORA)
 	joined = digitsAsLetters.Replace(joined)
-	if ch, ok := characters.Resolve(joined); ok {
+	if ch, ok := resolve(joined); ok {
 		return ch.Key, true
 	}
 	// Fighter captions come from a closed list (English names plus the
@@ -140,6 +152,17 @@ func MatchCharacter(text string) (string, bool) {
 		return best, true
 	}
 	return "", false
+}
+
+// koopaJr reports a KOOPA Jr. caption read with its "Jr." garbled. The
+// "Jr." is small and on the narrow panels half under the placement
+// numeral: Windows OCR reads it as one stray glyph after KOOPA ("KOOPA山",
+// "KOOPA第", "KOOPA』") or not at all, and the bare KOOPA made ぱん's
+// Bowser Jr. a Bowser in every match of 2026-12-01/02. Bowser's own
+// caption reads a clean KOOPA.
+func koopaJr(joined string) bool {
+	u := strings.ToUpper(digitsAsLetters.Replace(joined))
+	return strings.HasPrefix(u, "KOOPA") && len([]rune(u)) > len("KOOPA")
 }
 
 func isASCII(s string) bool {
@@ -313,3 +336,31 @@ var kanaFolder = func() *strings.Replacer {
 func FoldKana(s string) string { return kanaFolder.Replace(s) }
 
 var digitsAsLetters = strings.NewReplacer("0", "O", "1", "I", "2", "Z", "5", "S", "6", "G", "8", "B")
+
+// MatchNamePrefix is the last check before an unmatched reading becomes a
+// new player: OCR on the small tags of the narrow panels gets the start of
+// a name right and garbles the rest (2026-11-21: あかなはらや read as
+// "あかなワ", the same on two readings, and registered as a new player).
+// A reading of at least three characters whose first three, folded,
+// begin exactly one known name, and which is no longer than that name, is
+// taken as that player. With two or more such names it is ambiguous and
+// nothing is returned.
+func MatchNamePrefix(text string, candidates []string) string {
+	t := []rune(FoldKana(NormalizeName(text)))
+	if len(t) < 3 {
+		return ""
+	}
+	prefix := string(t[:3])
+	found := ""
+	for _, c := range candidates {
+		cr := []rune(FoldKana(NormalizeName(c)))
+		if len(cr) < 3 || string(cr[:3]) != prefix || len(t) > len(cr) {
+			continue
+		}
+		if found != "" && found != c {
+			return ""
+		}
+		found = c
+	}
+	return found
+}

@@ -60,6 +60,13 @@ func TestCPUMatchesAreKeptButNotRated(t *testing.T) {
 	if len(ms) != 2 || ms[0].Rated || !ms[1].Rated {
 		t.Fatalf("matches: %+v", ms)
 	}
+	// character usage (and the ranking's character list built from it)
+	// counts rated matches only: yoshi and kirby were only played by CPUs,
+	// marth only against them
+	usage, _ := c.CharacterUsage()
+	if len(usage) != 0 {
+		t.Fatalf("usage from a CPU match: %+v", usage)
+	}
 }
 
 func TestSetEvidence(t *testing.T) {
@@ -103,5 +110,62 @@ func TestRemovePlayerOnlyWithoutMatches(t *testing.T) {
 	_, _ = c.RecordMatch(MatchInput{Entries: []EntryInput{{Player: "A", Team: 1, Rank: 1}, {Player: "B", Team: 2, Rank: 2}}})
 	if err := c.RemovePlayer("A"); err == nil {
 		t.Fatal("a player with matches must not be removed")
+	}
+}
+
+// One of several CPU entries is fixed by its port: they share a name.
+func TestFixCharacterByPort(t *testing.T) {
+	c, _ := Open(":memory:")
+	defer c.Close()
+	m, err := c.RecordMatch(MatchInput{Entries: []EntryInput{
+		{Player: "Taro", Team: 1, Rank: 1, Port: 1, Character: "lucina"},
+		{CPU: true, Team: 2, Rank: 2, Port: 2, Character: "olimar"},
+		{CPU: true, Team: 3, Rank: 3, Port: 3, Character: "mario"},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.UpdateEntryCharacterByPort(m.ID, 2, "ike"); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := c.MatchByID(m.ID)
+	chars := map[int]string{}
+	for _, e := range got.Entries {
+		chars[e.Port] = e.Character
+	}
+	if chars[1] != "lucina" || chars[2] != "ike" || chars[3] != "mario" {
+		t.Fatalf("characters by port: %v", chars)
+	}
+	if err := c.UpdateEntryCharacterByPort(m.ID, 7, "ike"); err == nil {
+		t.Fatal("a port with no entry must be an error")
+	}
+}
+
+// An entry read as the wrong person is given to the right one by port.
+func TestReassignEntry(t *testing.T) {
+	c, _ := Open(":memory:")
+	defer c.Close()
+	m, err := c.RecordMatch(MatchInput{Entries: []EntryInput{
+		{Player: "Yuge", Team: 1, Rank: 2, Port: 1, Character: "lucina"},
+		{Player: "Akana", Team: 2, Rank: 3, Port: 2},
+		{CPU: true, Team: 3, Rank: 1, Port: 3, Character: "mario"},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = c.GetOrCreatePlayer("Haruka")
+	if err := c.ReassignEntry(m.ID, 1, "Haruka"); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := c.MatchByID(m.ID)
+	byPort := map[int]Entry{}
+	for _, e := range got.Entries {
+		byPort[e.Port] = e
+	}
+	if byPort[1].PlayerName != "Haruka" || byPort[1].Character != "lucina" || byPort[1].Rank != 2 || !byPort[3].CPU || byPort[2].PlayerName != "Akana" {
+		t.Fatalf("after reassign: %+v", got.Entries)
+	}
+	if err := c.ReassignEntry(m.ID, 1, "Nobody"); err == nil {
+		t.Fatal("an unknown player must be an error, not created")
 	}
 }

@@ -80,7 +80,9 @@ var All = []Character{
 	{"pac_man", "Pac-Man", "パックマン", []string{"pacman", "pac man"}},
 	{"robin", "Robin", "ルフレ", []string{"reflet"}},
 	{"shulk", "Shulk", "シュルク", nil},
-	{"bowser_jr", "Bowser Jr.", "クッパJr.", []string{"bowser jr", "jr", "クッパジュニア", "クッパjr", "koopa jr", "koopa jr."}},
+	// the Koopalings are Bowser Jr.'s other costumes, captioned by their own
+	// names (2026-12-02 #188: LUDWIG); ROY is left out, it is Roy's caption
+	{"bowser_jr", "Bowser Jr.", "クッパJr.", []string{"bowser jr", "jr", "クッパジュニア", "クッパjr", "koopa jr", "koopa jr.", "larry", "wendy", "iggy", "morton", "lemmy", "ludwig"}},
 	{"duck_hunt", "Duck Hunt", "ダックハント", []string{"ダクハン"}},
 	{"ryu", "Ryu", "リュウ", nil},
 	{"ken", "Ken", "ケン", nil},
@@ -157,6 +159,17 @@ func Resolve(text string) (Character, bool) {
 		return hits[0], true
 	}
 	return Character{}, false
+}
+
+// ResolveExact is Resolve without the prefix match: only a full name or
+// alias counts.
+func ResolveExact(text string) (Character, bool) {
+	n := norm(text)
+	if n == "" {
+		return Character{}, false
+	}
+	c, ok := byAlias[n]
+	return c, ok
 }
 
 // Keys returns all character keys sorted.

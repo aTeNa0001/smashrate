@@ -2,6 +2,7 @@ package vision
 
 import (
 	"image"
+	"image/color"
 	"image/draw"
 	"path/filepath"
 	"testing"
@@ -47,5 +48,33 @@ func TestTiesAreTeamsOnlyWithOneTeamColour(t *testing.T) {
 	l5, _ := cfg.Layout(5, "")
 	if tiesAreTeams(cpus, l5, []int{5, 2, 4, 2, 1}) {
 		t.Fatal("two grey CPU panels tied for 2nd are not a team")
+	}
+}
+
+// Port colours 5-8 sit next to 1-4 on the colour wheel (orange beside
+// yellow, pink beside red). Tied players on such neighbouring colours are a
+// free-for-all; only the very same colour is a team.
+func TestNeighbouringPortColoursAreNotATeam(t *testing.T) {
+	cfg := config.Default().Vision
+	layout, _ := cfg.Layout(2, "")
+	paint := func(cols ...color.RGBA) image.Image {
+		img := image.NewRGBA(image.Rect(0, 0, 640, 360))
+		for i, c := range cols {
+			r := Rect(img.Bounds(), config.Region{X: layout.Slots[i].Char.X, Y: 0.57, W: layout.Slots[i].Char.W, H: 0.09})
+			draw.Draw(img, r, &image.Uniform{c}, image.Point{}, draw.Src)
+		}
+		return img
+	}
+	yellow, orange := color.RGBA{230, 180, 20, 255}, color.RGBA{240, 120, 20, 255}
+	red, pink := color.RGBA{220, 40, 50, 255}, color.RGBA{230, 60, 150, 255}
+	for _, pair := range [][2]color.RGBA{{yellow, orange}, {red, pink}} {
+		h0, _ := panelHue(paint(pair[0]), layout, 0)
+		h1, _ := panelHue(paint(pair[1]), layout, 0)
+		if tiesAreTeams(paint(pair[0], pair[1]), layout, []int{1, 1}) {
+			t.Errorf("hues %.0f and %.0f tied: neighbouring port colours are not a team", h0, h1)
+		}
+	}
+	if !tiesAreTeams(paint(red, red), layout, []int{1, 1}) {
+		t.Error("two panels of one colour tied are a team")
 	}
 }

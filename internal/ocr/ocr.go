@@ -18,6 +18,7 @@ import (
 	"errors"
 	"fmt"
 	"image"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -108,14 +109,33 @@ func prepare(img image.Image, scale int) image.Image {
 // logo behind a caption and the panel's pattern behind a tag pass the
 // brightness threshold of the second variant and garble the reading
 // (SORA read as "◎RA").
+//
+// The white text gets a wide white margin, half the text's height: Windows
+// OCR drops text that touches the image's edge. Measured on the live
+// captions of 2026-11-21 (STEVE, HERO, LINK, MARIO, MINMIN) a 16px margin
+// read none of them and a margin of half the height read STEVE, HERO and
+// MARIO.
 func Variants(crop image.Image) []image.Image {
 	up := Upscale(crop, 4)
 	out := []image.Image{up}
 	if iso, ok := IsolateBright(up, 180, 12); ok {
 		out = append(out, iso)
 	}
-	if wt, ok := isolate(WhiteText(up), 16); ok {
-		out = append(out, wt)
+	if wt, ok := isolate(WhiteText(up), 0); ok {
+		out = append(out, padWhite(wt, max(16, wt.Rect.Dy()/2)))
+	}
+	return out
+}
+
+// padWhite surrounds g with a white border m pixels wide.
+func padWhite(g *image.Gray, m int) *image.Gray {
+	w, h := g.Rect.Dx(), g.Rect.Dy()
+	out := image.NewGray(image.Rect(0, 0, w+2*m, h+2*m))
+	for i := range out.Pix {
+		out.Pix[i] = 255
+	}
+	for y := 0; y < h; y++ {
+		copy(out.Pix[out.PixOffset(m, y+m):out.PixOffset(m+w, y+m)], g.Pix[g.PixOffset(g.Rect.Min.X, g.Rect.Min.Y+y):g.PixOffset(g.Rect.Min.X+w, g.Rect.Min.Y+y)])
 	}
 	return out
 }
@@ -284,10 +304,20 @@ func isolateNumeral(img image.Image) (*image.Gray, bool) {
 	ink := make([]bool, w*h)
 	coloured := make([]bool, w*h)
 	dark := make([]bool, w*h)
+	// the crops handed in are opaque RGBA: read their bytes directly (the
+	// colour interface allocated per pixel; this runs on many columns of
+	// many frames)
+	rgba, _ := img.(*image.RGBA)
 	for y := 0; y < h; y++ {
 		for x := 0; x < w; x++ {
-			r, g, bl, _ := img.At(b.Min.X+x, b.Min.Y+y).RGBA()
-			r8, g8, b8 := uint8(r>>8), uint8(g>>8), uint8(bl>>8)
+			var r8, g8, b8 uint8
+			if rgba != nil && rgba.Pix[rgba.PixOffset(b.Min.X+x, b.Min.Y+y)+3] == 255 {
+				i := rgba.PixOffset(b.Min.X+x, b.Min.Y+y)
+				r8, g8, b8 = rgba.Pix[i], rgba.Pix[i+1], rgba.Pix[i+2]
+			} else {
+				r, g, bl, _ := img.At(b.Min.X+x, b.Min.Y+y).RGBA()
+				r8, g8, b8 = uint8(r>>8), uint8(g>>8), uint8(bl>>8)
+			}
 			ink[y*w+x] = isNumeralInk(r8, g8, b8)
 			coloured[y*w+x] = isNumeralColour(r8, g8, b8)
 			// the outline is black but anti-aliased, and 1st place's laurels
@@ -513,6 +543,7 @@ type windowsEngine struct {
 	once    sync.Once
 	script  string
 	initErr error
+	server  *lineServer // one powershell.exe kept running (see winocr.ps1 -Serve)
 }
 
 func (w *windowsEngine) Name() string { return "windows" }
@@ -533,6 +564,8 @@ func (w *windowsEngine) RecognizeLang(img image.Image, lang string) (string, err
 		}
 		w.script = filepath.Join(dir, "winocr.ps1")
 		w.initErr = os.WriteFile(w.script, winScript, 0o644)
+		// powershell.exe (5.1) has the WinRT projection; pwsh 7 does not.
+		w.server = &lineServer{name: "powershell.exe", args: []string{"-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", w.script, "-Serve"}}
 	})
 	if w.initErr != nil {
 		return "", w.initErr
@@ -542,10 +575,23 @@ func (w *windowsEngine) RecognizeLang(img image.Image, lang string) (string, err
 		return "", err
 	}
 	defer os.Remove(path)
+	text, err := w.server.ask(lang+"\t"+path, w.timeout)
+	var bad errRead
+	switch {
+	case err == nil:
+		if !utf8.ValidString(text) {
+			return "", errors.New("ocr: output is not UTF-8 (console encoding); rebuild with the current winocr.ps1")
+		}
+		return text, nil
+	case errors.As(err, &bad):
+		return "", err
+	}
+	// the helper would not start or stopped answering: one powershell.exe
+	// for this image, as before the helper
+	log.Printf("ocr: %v; reading this one with a fresh powershell.exe", err)
 	ctx, cancel := context.WithTimeout(context.Background(), w.timeout)
 	defer cancel()
-	// powershell.exe (5.1) has the WinRT projection; pwsh 7 does not.
-	text, err := runCapture(ctx, "powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+	text, err = runCapture(ctx, "powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
 		"-File", w.script, "-Path", path, "-Lang", lang)
 	if err != nil {
 		return "", err

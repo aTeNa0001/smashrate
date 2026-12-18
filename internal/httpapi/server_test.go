@@ -114,6 +114,14 @@ func TestAuthGatesWrites(t *testing.T) {
 	if safeNext("//evil.example") != "/" || safeNext("https://evil") != "/" || safeNext("/matches") != "/matches" {
 		t.Fatal("safeNext")
 	}
+	for _, n := range []string{`/\evil.example`, "/\t/evil.example", "/\n/evil.example", `/\/evil.example`, "/%5C/x\\y"} {
+		if safeNext(n) != "/" {
+			t.Fatalf("safeNext(%q) = %q: browsers read it as another host", n, safeNext(n))
+		}
+	}
+	if safeNext("/?scope=char:mario") != "/?scope=char:mario" || safeNext("/players/%E3%81%82") != "/players/%E3%81%82" {
+		t.Fatal("safeNext must keep ordinary local paths")
+	}
 }
 
 func TestAPIRecordAndPages(t *testing.T) {
@@ -211,6 +219,28 @@ func TestEditAndScopes(t *testing.T) {
 	s.ServeHTTP(rec, httptest.NewRequest("GET", "/?scope=mode:ffa", nil))
 	if strings.Contains(rec.Body.String(), `<td class="n"><b>`) {
 		t.Fatal("ffa ranking should be empty")
+	}
+	// the default ranking is by player and fighter
+	if _, err := c.RecordMatch(core.MatchInput{Entries: []core.EntryInput{{Player: "A", Character: "mario", Team: 1, Rank: 1}, {Player: "B", Character: "link", Team: 2, Rank: 2}}}); err != nil {
+		t.Fatal(err)
+	}
+	rec = httptest.NewRecorder()
+	s.ServeHTTP(rec, httptest.NewRequest("GET", "/", nil))
+	if b := rec.Body.String(); !strings.Contains(b, "<th>キャラ</th>") || !strings.Contains(b, "<td>マリオ</td>") || !strings.Contains(b, "<td>リンク</td>") {
+		t.Fatalf("the default ranking shows no fighters:\n%s", b)
+	}
+	// the sidebar counts each player's matches of the last day and week
+	if b := rec.Body.String(); !strings.Contains(b, "24時間の試合数") || !strings.Contains(b, "1週間の試合数") || !strings.Contains(b, `<a href="/players/A">A</a></td><td class="n nw"><b class="cnt">`) {
+		t.Fatalf("no play counts in the sidebar:\n%s", b)
+	}
+	// read-only pages reload themselves; a form must not lose what was typed
+	if !strings.Contains(rec.Body.String(), `id="auto-refresh"`) {
+		t.Fatal("the ranking page does not refresh itself")
+	}
+	rec = httptest.NewRecorder()
+	s.ServeHTTP(rec, httptest.NewRequest("GET", "/record", nil))
+	if strings.Contains(rec.Body.String(), `id="auto-refresh"`) {
+		t.Fatal("the record form reloads itself and would lose what was typed")
 	}
 }
 

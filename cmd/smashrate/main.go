@@ -17,6 +17,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"syscall"
@@ -50,10 +51,12 @@ Commands:
   balance <teams> <names...> [uneven]
                               propose balanced teams (2-4 teams, up to 8 players; "uneven" allows unequal sizes)
   delete <match-id>           delete a match and recompute
-  fix <match-id> <name> <char>  correct a character
+  fix <match-id> <name|P<port>> <char>  correct a character (P4: the entry on port 4)
+  reassign <match-id> P<port> <player>  give the entry on a port to another existing player (a tag read as the wrong person)
   rename <old> <new>          fix a misread player name
   merge <duplicate> <keep>    merge a duplicate player into another and recompute
   recompute                   rebuild every rating from the match history
+  backup <file.db>            write a consistent copy of the database (safe while serve runs)
   reset-matches --yes         delete all matches and ratings, keep players and learned templates (after a trial run)
   vision devices              list capture devices seen by ffmpeg
   vision snapshot [-out f]    grab one frame from the capture board to a PNG
@@ -64,6 +67,11 @@ Commands:
                               characters, placements and name tags are then learned automatically.
                               Team battles need nothing extra: tied placements mean one team.
                               Optional: -chars a,b -ranks 1,2 -names Taro,Hanako to pre-teach them.
+  vision teach -image f -page select [-names a,,c] [-chars x,,z]
+                              learn the select screen's name boxes (left to right, "" skips one)
+                              as those players: for a tag OCR cannot read (a one-letter name);
+                              -chars learns the portraits as those fighters (the select screen
+                              then knows them without reading their names)
   vision test -image f [-ocr] run the detector on a screenshot and print what it sees (-ocr: also what OCR reads)
   vision replay [dir ...]       replay saved appearances (data/bursts) through the detector; no recording
   vision ocr -image f         run the name-tag OCR engine on an image and print the text
@@ -106,7 +114,15 @@ func main() {
 	case "doctor":
 		err = doctor(*cfgPath, cfg, c)
 	case "record":
-		err = record(c, strings.Join(args, " "))
+		// record [-at RFC3339] <placements>: -at for a match the capture missed
+		var at time.Time
+		if len(args) >= 2 && args[0] == "-at" {
+			if at, err = time.Parse(time.RFC3339, args[1]); err != nil {
+				break
+			}
+			args = args[2:]
+		}
+		err = record(c, at, strings.Join(args, " "))
 	case "rank":
 		err = rank(c, strings.Join(args, " "))
 	case "stats":
@@ -119,6 +135,27 @@ func main() {
 		err = deleteCmd(c, args)
 	case "fix":
 		err = fixCmd(c, args)
+	case "reassign":
+		// reassign <match-id> P<port> <player> [-new]: a tag read as the
+		// wrong person (or as a CPU); -new registers a player not seen yet
+		const usage = "usage: reassign <match-id> P<port> <player> [-new]"
+		isNew := len(args) == 4 && args[3] == "-new"
+		if (len(args) != 3 && !isNew) || len(args[1]) < 2 || (args[1][0] != 'P' && args[1][0] != 'p') {
+			err = errors.New(usage)
+			break
+		}
+		id, e1 := strconv.ParseInt(args[0], 10, 64)
+		port, e2 := strconv.Atoi(args[1][1:])
+		if e1 != nil || e2 != nil {
+			err = errors.New(usage)
+			break
+		}
+		if isNew {
+			if _, err = c.GetOrCreatePlayer(args[2]); err != nil {
+				break
+			}
+		}
+		err = c.ReassignEntry(id, port, args[2])
 	case "remove-player":
 		if len(args) != 1 {
 			err = errors.New("usage: remove-player <name>   (only a player with no matches, e.g. a misread name tag)")
@@ -141,6 +178,16 @@ func main() {
 		err = c.Recompute()
 		if err == nil {
 			fmt.Println("recomputed")
+		}
+	case "backup":
+		// safe while serve is running; deploy/backup.ps1 runs it daily
+		if len(args) != 1 {
+			err = errors.New("usage: backup <file.db>")
+		} else {
+			var n int
+			if n, err = c.Backup(args[0]); err == nil {
+				fmt.Printf("backup written to %s (%d matches, integrity ok)\n", args[0], n)
+			}
 		}
 	case "reset-matches":
 		if len(args) != 1 || args[0] != "--yes" {
@@ -298,12 +345,12 @@ func listenRetry(ctx context.Context, addr string, wait time.Duration) (net.List
 	}
 }
 
-func record(c *core.Core, text string) error {
+func record(c *core.Core, at time.Time, text string) error {
 	es, err := parse.Match(text, nil)
 	if err != nil {
 		return err
 	}
-	m, err := c.RecordMatch(core.MatchInput{Source: "cli", Entries: es})
+	m, err := c.RecordMatch(core.MatchInput{PlayedAt: at, Source: "cli", Entries: es})
 	if err != nil {
 		return err
 	}
@@ -430,11 +477,17 @@ func deleteCmd(c *core.Core, args []string) error {
 
 func fixCmd(c *core.Core, args []string) error {
 	if len(args) < 3 {
-		return errors.New("usage: fix <match-id> <name> <character>")
+		return errors.New("usage: fix <match-id> <name|P<port>> <character>")
 	}
 	id, err := strconv.ParseInt(args[0], 10, 64)
 	if err != nil {
 		return err
+	}
+	// P4 names the entry on port 4: several CPUs share the name "CPU"
+	if len(args[1]) >= 2 && (args[1][0] == 'P' || args[1][0] == 'p') {
+		if port, err := strconv.Atoi(args[1][1:]); err == nil {
+			return c.UpdateEntryCharacterByPort(id, port, strings.Join(args[2:], " "))
+		}
 	}
 	return c.UpdateEntryCharacter(id, args[1], strings.Join(args[2:], " "))
 }
@@ -452,10 +505,11 @@ func visionCmd(cfg config.Config, c *core.Core, args []string) error {
 	chars := fs.String("chars", "", "comma-separated characters per column (P1,P2,...)")
 	ranks := fs.String("ranks", "", "comma-separated placements per column, e.g. 1,2")
 	names := fs.String("names", "", "comma-separated player names per column (the name tags)")
+	scratch := fs.Bool("scratch", false, "simulate: the configured database is a scratch copy (it gets recorded into)")
 	scale := fs.Int("scale", 0, "regions: also write up_*.png crops enlarged by this factor (what the OCR engine sees)")
 	withOCR := fs.Bool("ocr", false, "test: also run the OCR engine on each column's name tag and caption and print what it reads")
 	winner := fs.Int("winner", 0, "regions: column (1-based) of the 1st-place panel, whose caption/tag regions are shifted down")
-	page := fs.String("page", vision.PageResults, "teach: which page of the results screen the image shows: results, detail (落とした数...) or ready (READY FOR THE NEXT BATTLE)")
+	page := fs.String("page", vision.PageResults, "teach: which page of the results screen the image shows: results, detail (落とした数...) or ready (READY FOR THE NEXT BATTLE); select: the character select screen's name boxes")
 	from := fs.String("from", "", "relabel: the current label, e.g. results:8")
 	to := fs.String("to", "", "relabel: the new label, e.g. detail:8")
 	since := fs.String("since", "", "relabel: only templates learned at or after this time (RFC3339)")
@@ -533,6 +587,7 @@ func visionCmd(cfg config.Config, c *core.Core, args []string) error {
 		if !ok {
 			return fmt.Errorf("no layout for %d players (mode %q)", *players, *mode)
 		}
+		img = vision.Normalize(img)
 		b := img.Bounds()
 		save := func(name string, r config.Region) error {
 			crop := vision.Crop(img, vision.Rect(b, r))
@@ -587,10 +642,86 @@ func visionCmd(cfg config.Config, c *core.Core, args []string) error {
 		if err != nil {
 			return err
 		}
+		img = vision.Normalize(img)
 		if err := vision.TeachPage(c, cfg.Vision, img, *players, *mode, *page, splitCSV(*chars), splitCSV(*ranks), splitCSV(*names)); err != nil {
 			return err
 		}
 		fmt.Println("learned templates from", *imagePath, "(page", *page+")")
+		return nil
+	case "forget":
+		// undo a teach: delete every template learned at or after -since
+		t, err := time.Parse(time.RFC3339, *since)
+		if err != nil {
+			return errors.New("usage: vision forget -since RFC3339")
+		}
+		n, err := c.ForgetTemplates(t)
+		if err != nil {
+			return err
+		}
+		fmt.Printf("forgot %d templates learned since %s\n", n, t.Format(time.RFC3339))
+		return nil
+	case "drop":
+		// delete single templates by id (one learned under the wrong label;
+		// restart the server afterwards, it keeps its own copy)
+		if len(fs.Args()) == 0 {
+			return errors.New("usage: vision drop <template-id> [<template-id> ...]")
+		}
+		for _, a := range fs.Args() {
+			id, err := strconv.ParseInt(a, 10, 64)
+			if err != nil {
+				return fmt.Errorf("not a template id: %q", a)
+			}
+			if err := c.DeleteTemplate(id); err != nil {
+				return err
+			}
+			fmt.Println("dropped template", id)
+		}
+		return nil
+	case "texts":
+		// the select screen's name-box texts. With frames: each box's text
+		// hash and whose learned texts are nearest (no OCR). Without: the
+		// texts learned under two people, which name nobody until the wrong
+		// ones are dropped (`vision drop`), and the rows stored twice,
+		// which are removed.
+		if len(fs.Args()) > 0 {
+			for _, f := range fs.Args() {
+				img, err := vision.OpenFiles(f).Next()
+				if err != nil {
+					return err
+				}
+				lines, err := vision.DescribeTexts(c, vision.Normalize(img))
+				if err != nil {
+					return err
+				}
+				fmt.Printf("%s: %d name boxes\n", f, len(lines))
+				for _, l := range lines {
+					fmt.Println("  " + l)
+				}
+			}
+			return nil
+		}
+		n, err := c.DedupeTemplates()
+		if err != nil {
+			return err
+		}
+		if n > 0 {
+			fmt.Printf("removed %d templates stored twice (same kind, label and hash)\n", n)
+		}
+		groups, err := vision.TextConflicts(c)
+		if err != nil {
+			return err
+		}
+		if len(groups) == 0 {
+			fmt.Println("no select-box text is learned under two people")
+			return nil
+		}
+		for i, g := range groups {
+			fmt.Printf("text %d, learned under more than one person:\n", i+1)
+			for _, t := range g {
+				fmt.Printf("  template %-5d %016x  %s\n", t.ID, t.Hash, t.Label)
+			}
+		}
+		fmt.Println("drop the wrong ones with `vision drop <id> ...`, then restart the server")
 		return nil
 	case "relabel":
 		// fix a page taught under the wrong label (screen and band templates)
@@ -626,6 +757,10 @@ func visionCmd(cfg config.Config, c *core.Core, args []string) error {
 		if err != nil {
 			return err
 		}
+		if a, ok := vision.ActiveArea(img); ok && a != img.Bounds() {
+			fmt.Printf("picture inside a border: %v of %v\n", a, img.Bounds())
+		}
+		img = vision.Normalize(img)
 		r, ok := det.Detect(img)
 		if !ok {
 			fmt.Printf("not a results screen (needs panel dist <= %d and band dist <= %d), image %dx%d\n", cfg.Vision.ScreenThreshold, cfg.Vision.BandThreshold, img.Bounds().Dx(), img.Bounds().Dy())
@@ -726,6 +861,58 @@ func visionCmd(cfg config.Config, c *core.Core, args []string) error {
 				fmt.Println()
 			}
 		}
+		return nil
+	case "roster":
+		// what the character select screen in these frames says (OCR, and
+		// it learns the boxes like the watcher does)
+		var frames []image.Image
+		for _, f := range fs.Args() {
+			img, err := vision.OpenFiles(f).Next()
+			if err != nil {
+				return err
+			}
+			frames = append(frames, vision.Normalize(img))
+		}
+		w, err := vision.NewWatcher(cfg.Vision, c, cfg.Server.DataDir, nil)
+		if err != nil {
+			return err
+		}
+		for _, e := range w.ReadRoster(frames) {
+			fmt.Printf("%dP name=%q cpu=%v char=%q\n", e.Port, e.Name, e.CPU, e.Char)
+		}
+		return nil
+	case "simulate":
+		// feed saved frames named <yyyymmdd-hhmmss[.mmm]>.jpg (data/ring) to a
+		// watcher at their own times: what would have been recorded. It
+		// records into the configured database: point -config at a copy
+		// whose database AND data_dir are scratch ones, and say -scratch.
+		if !*scratch {
+			return fmt.Errorf("simulate records into %s: use a -config whose database is a scratch copy, then add -scratch", cfg.Server.Database)
+		}
+		files, _ := filepath.Glob(filepath.Join(fs.Arg(0), "*.jpg"))
+		sort.Strings(files)
+		w, err := vision.NewWatcher(cfg.Vision, c, cfg.Server.DataDir, nil)
+		if err != nil {
+			return err
+		}
+		var at time.Time
+		w.SetClock(func() time.Time { return at })
+		for _, f := range files {
+			base := strings.TrimSuffix(filepath.Base(f), ".jpg")
+			t, err := time.ParseInLocation("20060102-150405", base[:min(15, len(base))], time.Local)
+			if err != nil {
+				continue
+			}
+			img, err := vision.OpenFiles(f).Next()
+			if err != nil {
+				return err
+			}
+			at = t
+			w.Process(img)
+		}
+		at = at.Add(time.Minute)
+		w.Flush()
+		w.Drain()
 		return nil
 	case "watch":
 		w, err := vision.NewWatcher(cfg.Vision, c, cfg.Server.DataDir, nil)

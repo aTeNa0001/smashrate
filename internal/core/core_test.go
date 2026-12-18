@@ -51,6 +51,43 @@ func TestRecord1v1UpdatesAllScopes(t *testing.T) {
 	}
 }
 
+// The per-character ranking has one row per player and fighter they have
+// played, and leaves out matches with no fighter recorded.
+func TestEveryCharacterRanking(t *testing.T) {
+	c := openTest(t)
+	for _, in := range [][]EntryInput{
+		{e("Taro", "mario", 1, 1), e("Hanako", "link", 2, 2)},
+		{e("Taro", "fox", 1, 2), e("Hanako", "link", 2, 1)},
+		{e("Taro", "", 1, 1), e("Hanako", "", 2, 2)},
+	} {
+		if _, err := c.RecordMatch(MatchInput{Entries: in}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	lb, err := c.Leaderboard(ScopeEveryChar)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]int{}
+	for _, r := range lb {
+		got[r.Player.Name+"/"+r.Char+"/"+r.CharName] = r.Games
+	}
+	want := map[string]int{"Taro/mario/マリオ": 1, "Taro/fox/フォックス": 1, "Hanako/link/リンク": 2}
+	if len(got) != len(want) {
+		t.Fatalf("rows %v, want %v", got, want)
+	}
+	for k, n := range want {
+		if got[k] != n {
+			t.Errorf("%s: %d games, want %d (rows %v)", k, got[k], n, got)
+		}
+	}
+	for i := 1; i < len(lb); i++ {
+		if lb[i].Display > lb[i-1].Display {
+			t.Errorf("not ranked by rating: %+v", lb)
+		}
+	}
+}
+
 func TestFFAAndTeamModes(t *testing.T) {
 	c := openTest(t)
 	m, err := c.RecordMatch(MatchInput{Entries: []EntryInput{e("A", "", 1, 1), e("B", "", 2, 2), e("C", "", 3, 3), e("D", "", 4, 4)}})
@@ -230,6 +267,40 @@ func TestRenameAndMerge(t *testing.T) {
 	}
 	if err := c.MergePlayers("Taro", "Hanako"); err == nil {
 		t.Fatal("merging opponents should be refused")
+	}
+}
+
+// A merge (and a rename) carries the select screen's templates too: left
+// under the old name, the next select screen named the merged-away player
+// again and the match recreated them (2026-11-30: けん merged into
+// やくしんじ, both kinds of select-box template still said けん).
+func TestMergeAndRenameCarryTheSelectScreenTemplates(t *testing.T) {
+	c := openTest(t)
+	for _, n := range []string{"ken", "Yakushinji"} {
+		if _, err := c.GetOrCreatePlayer(n); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, k := range []string{"name", "roster-name", "roster-text", "roster-char"} {
+		_ = c.AddTemplate(k, "ken", 42)
+	}
+	if err := c.MergePlayers("ken", "Yakushinji"); err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range []string{"name", "roster-name", "roster-text"} {
+		if ts, _ := c.Templates(k); len(ts) != 1 || ts[0].Label != "Yakushinji" {
+			t.Errorf("%s templates after the merge: %+v", k, ts)
+		}
+	}
+	// a fighter's portrait is labelled with a fighter, never a player
+	if ts, _ := c.Templates("roster-char"); len(ts) != 1 || ts[0].Label != "ken" {
+		t.Errorf("roster-char templates after the merge: %+v", ts)
+	}
+	if err := c.RenamePlayer("Yakushinji", "やくしんじ"); err != nil {
+		t.Fatal(err)
+	}
+	if ts, _ := c.Templates("roster-text"); len(ts) != 1 || ts[0].Label != "やくしんじ" {
+		t.Errorf("roster-text templates after the rename: %+v", ts)
 	}
 }
 

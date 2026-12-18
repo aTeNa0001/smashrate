@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"image"
 	_ "image/jpeg" // enable JPEG decoding for FileSource
+	"log"
+	"math/bits"
 	"strconv"
 	"strings"
 	"sync"
@@ -49,6 +51,7 @@ type SlotReading struct {
 	Inferred    bool    // the numeral was unread and Rank is the one placement left over
 	CaptionTop  float64 // where the caption's text was found (fraction of the frame height), -1 if not
 	GreyPanel   bool    // the panel is CPU grey
+	NameWeak    bool    // the name won the vote on a single frame of many: confirm by OCR
 	RankDist    int
 	RankHash    uint64
 }
@@ -60,6 +63,9 @@ type Reading struct {
 	Team    bool   // team-battle results screen: players sharing a rank are one team
 	Layout  config.Layout
 	Slots   []SlotReading
+	// Cards: read from the 1-on-1 card page (cards.go); the slots'
+	// NameRegion and CharRegion are where to read, not the layout's
+	Cards bool
 }
 
 // Key is a stable string used to compare consecutive readings.
@@ -100,10 +106,18 @@ func NewDetector(cfg config.VisionConfig, c *core.Core) (*Detector, error) {
 // Reload re-reads templates.
 func (d *Detector) Reload(c *core.Core) error {
 	ts := map[string][]core.Template{}
-	for _, kind := range []string{KindScreen, KindBand, KindChar, KindRank, KindName} {
+	for _, kind := range []string{KindScreen, KindBand, KindChar, KindRank, KindName, KindRosterName, KindRosterChar, KindRosterText} {
 		list, err := c.Templates(kind)
 		if err != nil {
 			return err
+		}
+		switch kind {
+		case KindScreen:
+			list = usableScreens(list)
+		case KindName, KindRosterName:
+			list = uncontestedPlaceholders(seenTags(list), d.cfg.NameThreshold)
+		case KindRosterText:
+			list = uncontestedPlaceholders(list, textThreshold)
 		}
 		ts[kind] = list
 	}
@@ -111,6 +125,51 @@ func (d *Detector) Reload(c *core.Core) error {
 	d.templates = ts
 	d.mu.Unlock()
 	return nil
+}
+
+// minScreenBits is the least text a page's first-panel hash must show. The
+// stat labels light 16-32 of the 64 cells; a region with next to nothing
+// in it (2 cells) is not that page, and a template of it matches any dark
+// frame: 2026-11-22 the "this is the results screen" button was pressed
+// on a 3-player screen as 2-player, the 2-player region fell on an empty
+// stretch of a panel, and that template then took a Mac desktop, a scene
+// transition and the 3-player screen itself for 2-player results.
+const minScreenBits = 8
+
+// usableScreens drops screen templates too blank to tell anything.
+func usableScreens(list []core.Template) []core.Template {
+	out := list[:0:0]
+	for _, t := range list {
+		if bits.OnesCount64(t.Hash) >= minScreenBits {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+// uncontestedPlaceholders drops the placeholder name templates that lie
+// within threshold of a person's: one tag cannot be both, and the person's
+// was learned from a reading naming a known player, while a placeholder
+// can come from one garbled OCR variant. On 2026-11-24 あへ・っく's tag
+// was learned as a placeholder (distance 0) next to their own templates
+// (distance 4), and every match after it took them for a CPU.
+func uncontestedPlaceholders(list []core.Template, threshold int) []core.Template {
+	out := list[:0:0]
+	for _, t := range list {
+		contested := false
+		if t.Label == PlaceholderLabel {
+			for _, p := range list {
+				if p.Label != PlaceholderLabel && !strings.HasPrefix(p.Label, "#") && Hamming(p.Hash, t.Hash) <= threshold {
+					contested = true
+					break
+				}
+			}
+		}
+		if !contested {
+			out = append(out, t)
+		}
+	}
+	return out
 }
 
 // TemplateCount returns how many templates of a kind are loaded.
@@ -136,6 +195,9 @@ var builtinRanks = []core.Template{
 	{Kind: KindRank, Label: "3", Hash: 0x1c7eff071e3e3f00},
 	{Kind: KindRank, Label: "3", Hash: 0x3e7fe7073e3f0700},
 	{Kind: KindRank, Label: "3", Hash: 0x1e7fe7071e3e0f00},
+	// the card page's "3" (3-player cards, office 2026-11-22): its darker
+	// lower half falls out of the numeral mask
+	{Kind: KindRank, Label: "3", Hash: 0x3e7f271e1f070000},
 	{Kind: KindRank, Label: "4", Hash: 0x0e1e3e6e4efffe0e},
 	{Kind: KindRank, Label: "4", Hash: 0x0e1e3e2e6efffe06},
 	{Kind: KindRank, Label: "4", Hash: 0x0e1e3e6eeeffee0e},
@@ -176,6 +238,12 @@ func (d *Detector) classifyRank(sig uint64) (string, int, bool) {
 
 // classify returns the nearest template label within threshold.
 func (d *Detector) classify(kind string, h uint64, threshold int) (string, int, bool) {
+	if (kind == KindName || kind == KindRosterName) && !tagSeen(h) {
+		return "", 64, false // no tag text: matches every other blank tag
+	}
+	if kind == KindRosterText && h == 0 {
+		return "", 64, false // no text found in the box
+	}
 	best, bestDist := "", 65
 	d.mu.RLock()
 	defer d.mu.RUnlock()
@@ -185,6 +253,23 @@ func (d *Detector) classify(kind string, h uint64, threshold int) (string, int, 
 		}
 	}
 	return best, bestDist, best != "" && bestDist <= threshold
+}
+
+// classifyUnique is classify that also refuses a hash two labels are
+// within threshold of: such a reading cannot tell them apart.
+func (d *Detector) classifyUnique(kind string, h uint64, threshold int) (string, int, bool) {
+	lbl, dist, ok := d.classify(kind, h, threshold)
+	if !ok {
+		return lbl, dist, ok
+	}
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	for _, t := range d.templates[kind] {
+		if t.Label != lbl && Hamming(t.Hash, h) <= threshold {
+			return lbl, dist, false
+		}
+	}
+	return lbl, dist, true
 }
 
 // ScreenMatch is how close a frame came to one layout's results-screen
@@ -219,8 +304,9 @@ func (d *Detector) ScreenMatches(img image.Image) []ScreenMatch {
 // a results screen. Unknown characters/ranks are left zero.
 func (d *Detector) Detect(img image.Image) (*Reading, bool) {
 	b := img.Bounds()
+	memo := whiteMemo{}
 	for _, layout := range d.cfg.Layouts {
-		page, ok := d.screenPage(img, layout)
+		page, ok := d.screenPage(img, layout, memo)
 		if !ok {
 			continue
 		}
@@ -239,6 +325,9 @@ func (d *Detector) Detect(img image.Image) (*Reading, bool) {
 				sr.CaptionTop = CaptionTop(img, layout, i)
 				_, _, rankRegion := SlotRegions(img, layout, i, false)
 				d.readRank(img, rankRegion, &sr)
+				if sr.Rank == 0 && slot.Rank.Y >= 0.1 {
+					d.readDroppingRank(img, rankRegion, &sr)
+				}
 			case PageReady:
 				d.readRank(img, readyRankRegion(slot), &sr)
 			default:
@@ -259,7 +348,12 @@ func (d *Detector) Detect(img image.Image) (*Reading, bool) {
 			sr.CharRegion, sr.NameRegion, _ = SlotRegions(img, layout, i, sr.Winner)
 
 			sr.NameHash = TagHash(img, Rect(b, sr.NameRegion))
-			if _, coloured := panelHue(img, layout, i); !coloured && !r.Team {
+			// panel colours were measured on the results page and on the
+			// 5-8 player detail page; elsewhere the sampled strip may not be
+			// the port colour, and calling every human a CPU there would
+			// silently unrate a match
+			greyKnown := page == PageResults || (page == PageDetail && r.Players >= 5)
+			if _, coloured := panelHue(img, layout, i); greyKnown && !coloured && !r.Team {
 				// a grey panel is a CPU (humans have their port colour): its
 				// tag is never a person, whatever it hashes or reads as
 				sr.Placeholder, sr.GreyPanel = true, true
@@ -282,7 +376,10 @@ func (d *Detector) Detect(img image.Image) (*Reading, bool) {
 		}
 		return r, true
 	}
-	return nil, false
+	if r, ok := d.detectReadyColumns(img); ok {
+		return r, true
+	}
+	return d.detectCards(img)
 }
 
 // NormalizeLabel turns a human label into the stored form for a kind.
@@ -331,6 +428,9 @@ func Teach(c *core.Core, cfg config.VisionConfig, img image.Image, players int, 
 	}
 	b := img.Bounds()
 	ph, bh := screenHashes(img, layout)
+	if bits.OnesCount64(ph) < minScreenBits {
+		return fmt.Errorf("no stat labels where the %d-player screen has them: not the %d-player results screen", players, players)
+	}
 	if err := c.AddTemplate(KindScreen, layout.ScreenLabel(), ph); err != nil {
 		return err
 	}
@@ -373,7 +473,9 @@ func Teach(c *core.Core, cfg config.VisionConfig, img image.Image, players int, 
 				return err
 			}
 			_, nameRegion, _ := SlotRegions(img, layout, i, winner)
-			if err := c.AddTemplate(KindName, p.Name, TagHash(img, Rect(b, nameRegion))); err != nil {
+			if h := TagHash(img, Rect(b, nameRegion)); !tagSeen(h) {
+				log.Printf("vision: teach: column %d shows no name tag text; its name is not learned", i+1)
+			} else if err := c.AddTemplate(KindName, p.Name, h); err != nil {
 				return err
 			}
 		}
@@ -414,4 +516,25 @@ func fillMissingRank(r *Reading) {
 			return
 		}
 	}
+}
+
+// minTagBits is the least a name tag's hash must show. TagHash is zero
+// where it finds no tag text (white text on 4P's pale green band, a crop
+// beside the tag); such a hash matched every other unreadable tag, and on
+// 2026-11-24 two of them were learned as いけす, who then "played" whenever
+// a tag could not be read (やくしんじ on 4P on 11-25).
+const minTagBits = 4
+
+// tagSeen reports whether a name tag hash shows any text.
+func tagSeen(h uint64) bool { return bits.OnesCount64(h) >= minTagBits }
+
+// seenTags drops the name templates that show no text.
+func seenTags(list []core.Template) []core.Template {
+	out := list[:0:0]
+	for _, t := range list {
+		if tagSeen(t.Hash) {
+			out = append(out, t)
+		}
+	}
+	return out
 }

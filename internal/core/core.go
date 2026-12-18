@@ -9,6 +9,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"os"
 	"sort"
 	"strings"
 	"time"
@@ -38,7 +39,8 @@ func ScopeChar(key string) string { return "char:" + key }
 
 // Core is the application handle. It is safe for concurrent use.
 type Core struct {
-	db *sql.DB
+	db   *sql.DB
+	path string // the file it was opened from ("" or ":memory:" in tests)
 }
 
 // Open opens (and migrates) the SQLite database at path. Use ":memory:" for tests.
@@ -69,7 +71,7 @@ func Open(path string) (*Core, error) {
 			return nil, fmt.Errorf("migrate %s.%s: %w", m.table, m.column, err)
 		}
 	}
-	return &Core{db: db}, nil
+	return &Core{db: db, path: path}, nil
 }
 
 // addColumn runs ddl unless table already has column.
@@ -195,7 +197,7 @@ func (c *Core) RenamePlayer(oldName, newName string) error {
 	if _, err := tx.Exec(`UPDATE players SET name = ? WHERE id = ?`, newName, p.ID); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(`UPDATE vision_templates SET label = ? WHERE kind = 'name' AND label = ?`, newName, p.Name); err != nil {
+	if _, err := tx.Exec(`UPDATE vision_templates SET label = ? WHERE kind IN ('name', 'roster-name', 'roster-text') AND label = ?`, newName, p.Name); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -237,7 +239,7 @@ func (c *Core) MergePlayers(from, to string) error {
 			return err
 		}
 	}
-	if _, err := tx.Exec(`UPDATE vision_templates SET label = ? WHERE kind = 'name' AND label = ?`, dst.Name, src.Name); err != nil {
+	if _, err := tx.Exec(`UPDATE vision_templates SET label = ? WHERE kind IN ('name', 'roster-name', 'roster-text') AND label = ?`, dst.Name, src.Name); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(`DELETE FROM rating_states WHERE player_id = ?`, src.ID); err != nil {
@@ -785,6 +787,55 @@ func (c *Core) UpdateEntryCharacter(matchID int64, player string, character stri
 	return c.Recompute()
 }
 
+// ReassignEntry gives the entry on one port of a match to another (existing)
+// player, keeping everything else, and recomputes: the fix for a name tag
+// read as the wrong person.
+func (c *Core) ReassignEntry(matchID int64, port int, player string) error {
+	if _, err := c.PlayerByName(player); err != nil {
+		return fmt.Errorf("no player %q (rename or merge for a new name)", player)
+	}
+	m, err := c.MatchByID(matchID)
+	if err != nil {
+		return err
+	}
+	in := MatchInput{PlayedAt: m.PlayedAt, Source: m.Source, Note: m.Note}
+	found := 0
+	for _, e := range m.Entries {
+		ei := EntryInput{Player: e.PlayerName, Character: e.Character, Team: e.Team, Rank: e.Rank, Port: e.Port, Stocks: e.Stocks, CPU: e.CPU}
+		if e.Port == port {
+			ei.Player, ei.CPU = player, false
+			found++
+		}
+		in.Entries = append(in.Entries, ei)
+	}
+	if found != 1 {
+		return fmt.Errorf("match %d has %d entries on port %d", matchID, found, port)
+	}
+	return c.UpdateMatch(matchID, in)
+}
+
+// UpdateEntryCharacterByPort sets the character of the entry on one port
+// of a match: the way to fix one of several CPU entries, which share the
+// CPU pseudo-player's name.
+func (c *Core) UpdateEntryCharacterByPort(matchID int64, port int, character string) error {
+	key := ""
+	if strings.TrimSpace(character) != "" {
+		ch, ok := characters.Resolve(character)
+		if !ok {
+			return fmt.Errorf("unknown character %q", character)
+		}
+		key = ch.Key
+	}
+	res, err := c.db.Exec(`UPDATE entries SET character = ? WHERE match_id = ? AND port = ?`, key, matchID, port)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		return fmt.Errorf("match %d has %d entries on port %d", matchID, n, port)
+	}
+	return c.Recompute()
+}
+
 // MatchByID loads one match with entries.
 func (c *Core) MatchByID(id int64) (*Match, error) {
 	ms, err := c.loadMatches(`WHERE m.id = ? AND m.deleted = 0`, id)
@@ -882,7 +933,14 @@ type RatingRow struct {
 	Display int
 	Games   int
 	Wins    int
+	// Char is the character of a per-character row (ScopeEveryChar), its
+	// key and display name; "" otherwise
+	Char, CharName string
 }
+
+// ScopeEveryChar ranks every player's per-character ratings together: one
+// row per player and character they have played.
+const ScopeEveryChar = "chars"
 
 // WinRate in [0,1].
 func (r RatingRow) WinRate() float64 {
@@ -894,8 +952,12 @@ func (r RatingRow) WinRate() float64 {
 
 // Leaderboard returns players ranked by display rating in a scope.
 func (c *Core) Leaderboard(scope string) ([]RatingRow, error) {
-	rows, err := c.db.Query(`SELECT p.id, p.name, p.slack_id, s.mu, s.sigma, s.games, s.wins
-		FROM rating_states s JOIN players p ON p.id = s.player_id WHERE s.scope = ?`, scope)
+	where, arg := `s.scope = ?`, scope
+	if scope == ScopeEveryChar {
+		where, arg = `s.scope LIKE ?`, ScopeChar("%")
+	}
+	rows, err := c.db.Query(`SELECT p.id, p.name, p.slack_id, s.scope, s.mu, s.sigma, s.games, s.wins
+		FROM rating_states s JOIN players p ON p.id = s.player_id WHERE `+where, arg)
 	if err != nil {
 		return nil, err
 	}
@@ -903,8 +965,15 @@ func (c *Core) Leaderboard(scope string) ([]RatingRow, error) {
 	var out []RatingRow
 	for rows.Next() {
 		var r RatingRow
-		if err := rows.Scan(&r.Player.ID, &r.Player.Name, &r.Player.SlackID, &r.Rating.Mu, &r.Rating.Sigma, &r.Games, &r.Wins); err != nil {
+		var sc string
+		if err := rows.Scan(&r.Player.ID, &r.Player.Name, &r.Player.SlackID, &sc, &r.Rating.Mu, &r.Rating.Sigma, &r.Games, &r.Wins); err != nil {
 			return nil, err
+		}
+		if key, ok := strings.CutPrefix(sc, ScopeChar("")); ok && scope == ScopeEveryChar {
+			r.Char, r.CharName = key, key
+			if ch, ok := characters.Resolve(key); ok {
+				r.CharName = ch.NameJA
+			}
 		}
 		r.Display = r.Rating.Display()
 		out = append(out, r)
@@ -913,7 +982,10 @@ func (c *Core) Leaderboard(scope string) ([]RatingRow, error) {
 		if out[i].Display != out[j].Display {
 			return out[i].Display > out[j].Display
 		}
-		return out[i].Player.Name < out[j].Player.Name
+		if out[i].Player.Name != out[j].Player.Name {
+			return out[i].Player.Name < out[j].Player.Name
+		}
+		return out[i].Char < out[j].Char
 	})
 	return out, rows.Err()
 }
@@ -1147,10 +1219,13 @@ type CharacterUsage struct {
 	Wins  int
 }
 
-// CharacterUsage aggregates character picks across all players.
+// CharacterUsage aggregates character picks across all players, over rated
+// matches only: a CPU fighter's pick is not a player's, and a win against a
+// CPU is not counted anywhere else either (the ranking's character list is
+// built from this, so a character only CPUs played must not appear).
 func (c *Core) CharacterUsage() ([]CharacterUsage, error) {
 	rows, err := c.db.Query(`SELECT e.character, COUNT(*), SUM(e.rank = 1) FROM entries e JOIN matches m ON m.id = e.match_id
-		WHERE m.deleted = 0 AND e.character != '' GROUP BY e.character ORDER BY COUNT(*) DESC`)
+		WHERE m.deleted = 0 AND m.rated = 1 AND e.cpu = 0 AND e.character != '' GROUP BY e.character ORDER BY COUNT(*) DESC`)
 	if err != nil {
 		return nil, err
 	}
@@ -1171,6 +1246,35 @@ func (c *Core) CharacterUsage() ([]CharacterUsage, error) {
 	return out, rows.Err()
 }
 
+// PlayCount is how many matches one player took part in over a period.
+type PlayCount struct {
+	Name  string
+	Games int
+}
+
+// PlayCounts ranks the players by the matches they played since the given
+// time, most first, at most limit of them. Matches against CPUs count (they
+// were played), the CPU itself does not.
+func (c *Core) PlayCounts(since time.Time, limit int) ([]PlayCount, error) {
+	rows, err := c.db.Query(`SELECT p.name, COUNT(DISTINCT m.id) AS n FROM entries e
+		JOIN matches m ON m.id = e.match_id JOIN players p ON p.id = e.player_id
+		WHERE m.deleted = 0 AND e.cpu = 0 AND m.played_at >= ?
+		GROUP BY p.id ORDER BY n DESC, p.name LIMIT ?`, since.UTC().Format(time.RFC3339), limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []PlayCount
+	for rows.Next() {
+		var pc PlayCount
+		if err := rows.Scan(&pc.Name, &pc.Games); err != nil {
+			return nil, err
+		}
+		out = append(out, pc)
+	}
+	return out, rows.Err()
+}
+
 // ---------- vision templates ----------
 
 // Template is a learned perceptual hash.
@@ -1183,7 +1287,28 @@ type Template struct {
 
 // AddTemplate stores a learned hash.
 func (c *Core) AddTemplate(kind, label string, hash uint64) error {
-	_, err := c.db.Exec(`INSERT INTO vision_templates(kind, label, hash, created_at) VALUES(?,?,?,?)`, kind, label, int64(hash), now())
+	// the same hash under the same label once: a second row tells nothing
+	// more (2026-12-17: one select-box text sat in 36 rows)
+	_, err := c.db.Exec(`INSERT INTO vision_templates(kind, label, hash, created_at)
+		SELECT ?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM vision_templates WHERE kind = ? AND label = ? AND hash = ?)`,
+		kind, label, int64(hash), now(), kind, label, int64(hash))
+	return err
+}
+
+// DedupeTemplates deletes the rows that repeat an earlier one (same kind,
+// label and hash) and says how many there were.
+func (c *Core) DedupeTemplates() (int, error) {
+	res, err := c.db.Exec(`DELETE FROM vision_templates WHERE id NOT IN (SELECT MIN(id) FROM vision_templates GROUP BY kind, label, hash)`)
+	if err != nil {
+		return 0, err
+	}
+	n, _ := res.RowsAffected()
+	return int(n), nil
+}
+
+// DeleteTemplate forgets one learned hash (one shown to be wrong).
+func (c *Core) DeleteTemplate(id int64) error {
+	_, err := c.db.Exec(`DELETE FROM vision_templates WHERE id = ?`, id)
 	return err
 }
 
@@ -1272,6 +1397,20 @@ func (c *Core) RelabelTemplates(kinds []string, from, to string, since time.Time
 	return int(total), nil
 }
 
+// ForgetTemplates deletes the templates learned at or after since (a
+// teach under the wrong page). It returns how many were deleted.
+func (c *Core) ForgetTemplates(since time.Time) (int, error) {
+	if since.IsZero() {
+		return 0, errors.New("forget needs a time")
+	}
+	res, err := c.db.Exec(`DELETE FROM vision_templates WHERE created_at >= ?`, since.UTC().Format(time.RFC3339))
+	if err != nil {
+		return 0, err
+	}
+	n, _ := res.RowsAffected()
+	return int(n), nil
+}
+
 // RemovePlayer deletes a player who has no matches (a name created from a
 // misread tag) together with the name-tag templates learned for them.
 func (c *Core) RemovePlayer(name string) error {
@@ -1291,7 +1430,7 @@ func (c *Core) RemovePlayer(name string) error {
 		return err
 	}
 	defer tx.Rollback()
-	if _, err := tx.Exec(`DELETE FROM vision_templates WHERE kind = 'name' AND label = ?`, p.Name); err != nil {
+	if _, err := tx.Exec(`DELETE FROM vision_templates WHERE kind IN ('name', 'roster-name', 'roster-text') AND label = ?`, p.Name); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(`DELETE FROM rating_states WHERE player_id = ?`, p.ID); err != nil {
@@ -1301,4 +1440,51 @@ func (c *Core) RemovePlayer(name string) error {
 		return err
 	}
 	return tx.Commit()
+}
+
+// Backup writes a consistent copy of the whole database to dst (one file,
+// with everything still in the WAL folded in), safe while the server is
+// running: SQLite's VACUUM INTO reads under a single read transaction. The
+// copy is written next to dst first and checked with integrity_check, so a
+// failed backup never replaces a good one. It returns how many matches the
+// copy holds, as a sanity figure for the log.
+func (c *Core) Backup(dst string) (int, error) {
+	if c.path == "" || c.path == ":memory:" {
+		return 0, errors.New("backup: an in-memory database has nothing to back up")
+	}
+	tmp := dst + ".tmp"
+	_ = os.Remove(tmp)
+	if _, err := c.db.Exec(`VACUUM INTO ?`, tmp); err != nil {
+		return 0, fmt.Errorf("backup: %w", err)
+	}
+	n, err := checkBackup(tmp)
+	if err != nil {
+		_ = os.Remove(tmp)
+		return 0, err
+	}
+	if err := os.Rename(tmp, dst); err != nil {
+		_ = os.Remove(tmp)
+		return 0, fmt.Errorf("backup: %w", err)
+	}
+	return n, nil
+}
+
+func checkBackup(path string) (int, error) {
+	db, err := sql.Open("sqlite", "file:"+path+"?mode=ro")
+	if err != nil {
+		return 0, err
+	}
+	defer db.Close()
+	var res string
+	if err := db.QueryRow(`PRAGMA integrity_check`).Scan(&res); err != nil {
+		return 0, fmt.Errorf("backup check: %w", err)
+	}
+	if res != "ok" {
+		return 0, fmt.Errorf("backup check: integrity_check says %q", res)
+	}
+	var n int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM matches WHERE deleted = 0`).Scan(&n); err != nil {
+		return 0, fmt.Errorf("backup check: %w", err)
+	}
+	return n, nil
 }
