@@ -677,6 +677,52 @@ func visionCmd(cfg config.Config, c *core.Core, args []string) error {
 			fmt.Println("dropped template", id)
 		}
 		return nil
+	case "texts":
+		// the select screen's name-box texts. With frames: each box's text
+		// hash and whose learned texts are nearest (no OCR). Without: the
+		// texts learned under two people, which name nobody until the wrong
+		// ones are dropped (`vision drop`), and the rows stored twice,
+		// which are removed.
+		if len(fs.Args()) > 0 {
+			for _, f := range fs.Args() {
+				img, err := vision.OpenFiles(f).Next()
+				if err != nil {
+					return err
+				}
+				lines, err := vision.DescribeTexts(c, vision.Normalize(img))
+				if err != nil {
+					return err
+				}
+				fmt.Printf("%s: %d name boxes\n", f, len(lines))
+				for _, l := range lines {
+					fmt.Println("  " + l)
+				}
+			}
+			return nil
+		}
+		n, err := c.DedupeTemplates()
+		if err != nil {
+			return err
+		}
+		if n > 0 {
+			fmt.Printf("removed %d templates stored twice (same kind, label and hash)\n", n)
+		}
+		groups, err := vision.TextConflicts(c)
+		if err != nil {
+			return err
+		}
+		if len(groups) == 0 {
+			fmt.Println("no select-box text is learned under two people")
+			return nil
+		}
+		for i, g := range groups {
+			fmt.Printf("text %d, learned under more than one person:\n", i+1)
+			for _, t := range g {
+				fmt.Printf("  template %-5d %016x  %s\n", t.ID, t.Hash, t.Label)
+			}
+		}
+		fmt.Println("drop the wrong ones with `vision drop <id> ...`, then restart the server")
+		return nil
 	case "relabel":
 		// fix a page taught under the wrong label (screen and band templates)
 		if *from == "" || *to == "" {

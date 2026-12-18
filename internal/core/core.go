@@ -1287,8 +1287,23 @@ type Template struct {
 
 // AddTemplate stores a learned hash.
 func (c *Core) AddTemplate(kind, label string, hash uint64) error {
-	_, err := c.db.Exec(`INSERT INTO vision_templates(kind, label, hash, created_at) VALUES(?,?,?,?)`, kind, label, int64(hash), now())
+	// the same hash under the same label once: a second row tells nothing
+	// more (2026-12-17: one select-box text sat in 36 rows)
+	_, err := c.db.Exec(`INSERT INTO vision_templates(kind, label, hash, created_at)
+		SELECT ?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM vision_templates WHERE kind = ? AND label = ? AND hash = ?)`,
+		kind, label, int64(hash), now(), kind, label, int64(hash))
 	return err
+}
+
+// DedupeTemplates deletes the rows that repeat an earlier one (same kind,
+// label and hash) and says how many there were.
+func (c *Core) DedupeTemplates() (int, error) {
+	res, err := c.db.Exec(`DELETE FROM vision_templates WHERE id NOT IN (SELECT MIN(id) FROM vision_templates GROUP BY kind, label, hash)`)
+	if err != nil {
+		return 0, err
+	}
+	n, _ := res.RowsAffected()
+	return int(n), nil
 }
 
 // DeleteTemplate forgets one learned hash (one shown to be wrong).

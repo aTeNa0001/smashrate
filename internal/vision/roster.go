@@ -557,6 +557,11 @@ func (w *Watcher) readRoster(frames []image.Image, uncovered [][]image.Image, wa
 				}
 			}
 		}
+		if k := len(crops); k > 0 {
+			if crops, hashes, texts = sameTag(crops, hashes, texts); len(crops) < k {
+				log.Printf("vision: select screen: P%d's box showed another tag on %d of %d frames: the newest tag is read", i+1, k-len(crops), k)
+			}
+		}
 		switch {
 		case len(crops) > 0:
 			e.Name, e.CPU = w.rosterName(crops, hashes, texts)
@@ -642,13 +647,65 @@ texts:
 	return "", false
 }
 
-// learnText remembers a box's text hash under a label unless it is known
-// already (within the threshold, as that label).
+// sameTag keeps, of one seat's frames (newest first), the ones whose box
+// shows the tag the newest shows, going by the text hashes: a seat changes
+// hands, or its player picks another name from the list, while the select
+// screen is up, and the earlier frames then show someone else's tag. Read
+// together, the first frame OCR could read named the seat, and every
+// frame's text was learned under that name (2026-12-15 18:43: one frame of
+// あへ・っく's tag in the seat たいし took, and that text was たいし's too
+// from then on; 23:10: 「あ」's and ぱん's texts learned as はま). Frames
+// with no text found go too; with none found on any frame they all stay.
+func sameTag(crops []image.Image, hashes, texts []uint64) ([]image.Image, []uint64, []uint64) {
+	ref := uint64(0)
+	for _, t := range texts {
+		if t != 0 {
+			ref = t
+			break
+		}
+	}
+	if ref == 0 || len(crops) != len(texts) || len(hashes) != len(texts) {
+		return crops, hashes, texts
+	}
+	var c []image.Image
+	var h, x []uint64
+	for k, t := range texts {
+		if t != 0 && Hamming(t, ref) <= textThreshold {
+			c, h, x = append(c, crops[k]), append(h, hashes[k]), append(x, t)
+		}
+	}
+	return c, h, x
+}
+
+// learnText remembers a box's text hash under a label unless that label
+// has it already (a text of its own within the threshold), or it is
+// another label's: one text is one person's. Until 2026-12-17 the nearest
+// template alone was asked, so a text two people had was stored again at
+// every match (たいし's 29 times), and nothing stopped the second name: a
+// box hash's guess put たいし's text under はるか and かねこ (12-04), and
+// such a text names nobody (see rosterName). The first name stays until
+// the results screen and OCR overrule it (checkRoster) or `vision drop`.
+// A default tag's text stands in nobody's way: a person's learned beside
+// it is what takes it out (uncontestedPlaceholders).
 func (w *Watcher) learnText(label string, t uint64) {
 	if t == 0 {
 		return
 	}
-	if lbl, _, ok := w.det.classify(KindRosterText, t, textThreshold); ok && lbl == label {
+	other, otherDist := "", 65
+	w.det.mu.RLock()
+	for _, tp := range w.det.templates[KindRosterText] {
+		d := Hamming(tp.Hash, t)
+		switch {
+		case tp.Label == label && d <= textThreshold:
+			w.det.mu.RUnlock()
+			return
+		case tp.Label != label && !strings.HasPrefix(tp.Label, "#") && d < otherDist:
+			other, otherDist = tp.Label, d
+		}
+	}
+	w.det.mu.RUnlock()
+	if otherDist <= textSure {
+		log.Printf("vision: select screen: a box read as %s shows a text of %s's (%d bits): not learned as %s's", label, other, otherDist, label)
 		return
 	}
 	w.learn(KindRosterText, label, t)
@@ -1007,6 +1064,7 @@ func (w *Watcher) rereadListed(roster []RosterEntry, s *selectShot) {
 		}
 		name, cpu := "", false
 		if len(crops) > 0 {
+			crops, hashes, texts = sameTag(crops, hashes, texts)
 			name, cpu = w.rosterName(crops, hashes, texts)
 		} else {
 			name = w.knownNameIn(hidden)

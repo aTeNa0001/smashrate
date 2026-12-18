@@ -158,7 +158,6 @@ func TestShortCaptionReadingsNeedAnExactName(t *testing.T) {
 	}
 }
 
-
 // 2026-12-01/02: ぱん's KOOPA Jr. caption, its "Jr." half under the
 // placement numeral, read by Windows OCR on the live panels; Bowser's own
 // caption read a clean KOOPA in every variant.

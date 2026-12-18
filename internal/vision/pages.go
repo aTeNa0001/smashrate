@@ -258,6 +258,21 @@ func teachSelect(c *core.Core, img image.Image, names, chars []string) (err erro
 			return err
 		}
 		if t := textHash(img, boxes[i]); t != 0 {
+			// a taught name is the truth: the same text under another
+			// person's name was learned wrong, and would keep this one
+			// from deciding anything (see learnText)
+			ts, err := c.Templates(KindRosterText)
+			if err != nil {
+				return err
+			}
+			for _, tp := range ts {
+				if tp.Label != n && !strings.HasPrefix(tp.Label, "#") && Hamming(tp.Hash, t) <= textSure {
+					if err := c.DeleteTemplate(tp.ID); err != nil {
+						return err
+					}
+					log.Printf("vision: teach: box %d is %s's: forgot its text learned as %s's (template %d)", i+1, n, tp.Label, tp.ID)
+				}
+			}
 			if err := c.AddTemplate(KindRosterText, n, t); err != nil {
 				return err
 			}
