@@ -68,6 +68,8 @@ type Watcher struct {
 	stats      Status
 	events     []Event        // ring of recent notifications
 	burst      *burst         // readings collected while the results screen is visible
+	hudAt      time.Time      // when the HUD was last looked at (capture loop; see hud.go)
+	hudMarks   []hudMark      // what it showed, oldest first
 	lastSeen   string         // the last recorded match's placements by port (see sameMatch)
 	lastMatch  int64          // its id
 	lastPeople map[int]string // its entries that are people, not CPUs, by port
@@ -866,6 +868,7 @@ func (w *Watcher) Process(img image.Image) {
 	reading, ok := w.det.Detect(img)
 	if !ok {
 		w.notePlay(h, now)
+		w.noteHUD(img, now)
 		w.noteSelect(img, now)
 		// the screen is gone: record what was collected, unless it was seen
 		// a moment ago (one unrecognised frame does not end an appearance)
@@ -1213,6 +1216,11 @@ func (w *Watcher) handleWith(img image.Image, samples []image.Image, r *Reading,
 		w.mu.Unlock()
 		return
 	}
+	if read == len(r.Slots)-2 && r.Page == PageReady && w.hudPlacements(r, w.kitStart) {
+		// the last two to leave the results pressed on together: the HUD
+		// of the match tells which of them went out first (hud.go)
+		read = len(r.Slots)
+	}
 	if read < len(r.Slots) {
 		if r.Page == PageReady {
 			// a ready page caught before every panel flipped: the next
@@ -1405,7 +1413,7 @@ func (w *Watcher) handleWith(img image.Image, samples []image.Image, r *Reading,
 			id := w.stash(KindRank, s.RankHash, img, Rect(b, rankRegion))
 			unknown = append(unknown, fmt.Sprintf("P%d 順位 → %s", s.Port, id))
 		}
-		if s.Inferred && s.RankHash != 0 {
+		if s.Inferred && !s.FromHUD && s.RankHash != 0 {
 			// the numeral was unread but its placement followed from the
 			// others: remember the shape so it is read directly next time
 			w.learn(KindRank, strconv.Itoa(rank), s.RankHash)
@@ -1500,6 +1508,15 @@ func (w *Watcher) handleWith(img image.Image, samples []image.Image, r *Reading,
 				msg = append(msg, "自動記録しました "+describe(*m))
 			} else {
 				msg = append(msg, "CPU 戦として記録しました（レート対象外） "+describe(*m))
+			}
+			var fromHUD []string
+			for _, s := range r.Slots {
+				if s.FromHUD {
+					fromHUD = append(fromHUD, fmt.Sprintf("P%d", s.Port))
+				}
+			}
+			if len(fromHUD) > 0 {
+				msg = append(msg, fmt.Sprintf("%s の順位はレディ画面に出なかったため、試合中のダメージ表示が消えた順から決めました。違っていたら `fix` で直してください。", strings.Join(fromHUD, " と ")))
 			}
 		}
 	} else if len(unidentified) == 0 {

@@ -49,6 +49,7 @@ type SlotReading struct {
 	CharHash    uint64
 	Rank        int     // 0 if unknown
 	Inferred    bool    // the numeral was unread and Rank is the one placement left over
+	FromHUD     bool    // Inferred from the order people went out on the in-match HUD (hud.go)
 	CaptionTop  float64 // where the caption's text was found (fraction of the frame height), -1 if not
 	GreyPanel   bool    // the panel is CPU grey
 	NameWeak    bool    // the name won the vote on a single frame of many: confirm by OCR
