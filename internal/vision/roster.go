@@ -527,6 +527,7 @@ func (w *Watcher) readRoster(frames []image.Image, uncovered [][]image.Image, wa
 		return nil
 	}
 	out := make([]RosterEntry, n)
+	shows := make([][]image.Image, n) // what shows of boxes beside a cursor
 	for i := 0; i < n; i++ {
 		var crops, hiddenCrops, chars []image.Image
 		var hashes, texts, portraits []uint64
@@ -536,6 +537,9 @@ func (w *Watcher) readRoster(frames []image.Image, uncovered [][]image.Image, wa
 			chars = append(chars, Crop(s.img, fighterCrop(s.img, box)))
 			ph, ok := portraitHash(s.img, box)
 			portraits, portraitOK = append(portraits, ph), append(portraitOK, ok)
+			if c, ok := uncoveredText(s.img, box); ok {
+				shows[i] = append(shows[i], c)
+			}
 			if s.hidden[i] {
 				hiddenCrops = append(hiddenCrops, Crop(s.img, nameCrop(box)))
 				continue
@@ -582,6 +586,23 @@ func (w *Watcher) readRoster(frames []image.Image, uncovered [][]image.Image, wa
 			}
 		}
 		out[i] = e
+	}
+	// a box left unnamed with a cursor over it: what shows beside the hand
+	// names it, among the people not seated elsewhere (see uncoveredText)
+	for i := range out {
+		if out[i].Name != "" || out[i].CPU || len(shows[i]) == 0 {
+			continue
+		}
+		var taken []string
+		for k := range out {
+			if k != i && !out[k].CPU {
+				taken = append(taken, out[k].Name)
+			}
+		}
+		if name := w.coveredNameIn(shows[i], taken); name != "" {
+			log.Printf("vision: select screen: P%d's box is under a cursor: %s, from what shows of it", i+1, name)
+			out[i].Name = name
+		}
 	}
 	return out
 }
