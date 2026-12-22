@@ -281,13 +281,13 @@ func TestMergeAndRenameCarryTheSelectScreenTemplates(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for _, k := range []string{"name", "roster-name", "roster-text", "roster-char"} {
+	for _, k := range []string{"name", "roster-name", "roster-text", "hud-name", "roster-char"} {
 		_ = c.AddTemplate(k, "ken", 42)
 	}
 	if err := c.MergePlayers("ken", "Yakushinji"); err != nil {
 		t.Fatal(err)
 	}
-	for _, k := range []string{"name", "roster-name", "roster-text"} {
+	for _, k := range []string{"name", "roster-name", "roster-text", "hud-name"} {
 		if ts, _ := c.Templates(k); len(ts) != 1 || ts[0].Label != "Yakushinji" {
 			t.Errorf("%s templates after the merge: %+v", k, ts)
 		}

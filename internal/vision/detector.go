@@ -107,7 +107,7 @@ func NewDetector(cfg config.VisionConfig, c *core.Core) (*Detector, error) {
 // Reload re-reads templates.
 func (d *Detector) Reload(c *core.Core) error {
 	ts := map[string][]core.Template{}
-	for _, kind := range []string{KindScreen, KindBand, KindChar, KindRank, KindName, KindRosterName, KindRosterChar, KindRosterText} {
+	for _, kind := range []string{KindScreen, KindBand, KindChar, KindRank, KindName, KindRosterName, KindRosterChar, KindRosterText, KindHUDName} {
 		list, err := c.Templates(kind)
 		if err != nil {
 			return err

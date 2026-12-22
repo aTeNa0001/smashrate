@@ -260,6 +260,7 @@ func (w *Watcher) noteHUD(img image.Image, now time.Time) {
 		return
 	}
 	w.hudAt = now
+	w.noteHUDNames(img, now)
 	var marks []hudMark
 	for n := 3; n <= 8; n++ { // a 1-on-1 leaves no two placements to decide
 		in, ok := hudIn(img, n)

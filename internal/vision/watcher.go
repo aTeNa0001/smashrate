@@ -66,13 +66,14 @@ type Watcher struct {
 	pending    map[string]pendingCrop
 	lastFrame  image.Image
 	stats      Status
-	events     []Event        // ring of recent notifications
-	burst      *burst         // readings collected while the results screen is visible
-	hudAt      time.Time      // when the HUD was last looked at (capture loop; see hud.go)
-	hudMarks   []hudMark      // what it showed, oldest first
-	lastSeen   string         // the last recorded match's placements by port (see sameMatch)
-	lastMatch  int64          // its id
-	lastPeople map[int]string // its entries that are people, not CPUs, by port
+	events     []Event           // ring of recent notifications
+	burst      *burst            // readings collected while the results screen is visible
+	hudAt      time.Time         // when the HUD was last looked at (capture loop; see hud.go)
+	hudMarks   []hudMark         // what it showed, oldest first
+	hudLooks   map[int][]hudLook // its name labels by player count, oldest first (capture loop; see hudname.go)
+	lastSeen   string            // the last recorded match's placements by port (see sameMatch)
+	lastMatch  int64             // its id
+	lastPeople map[int]string    // its entries that are people, not CPUs, by port
 	cooldown   time.Time
 	lastAt     time.Time // when its results screen appeared
 	// restored: the last match was read back from the database at start,
@@ -1244,6 +1245,7 @@ func (w *Watcher) handleWith(img image.Image, samples []image.Image, r *Reading,
 		}
 		if roster != nil {
 			w.rereadListed(roster, sel)
+			w.nameFromHUD(roster, sel.hud[len(roster)])
 		}
 		unnamed := roster == nil
 		var seen []string
@@ -1498,6 +1500,9 @@ func (w *Watcher) handleWith(img image.Image, samples []image.Image, r *Reading,
 			}
 		} else if m, err = w.core.RecordMatch(in); err == nil {
 			w.recorded(in, m.ID, w.kitStart)
+		}
+		if err == nil && sel != nil && len(in.Entries) == len(r.Slots) {
+			w.learnHUDNames(in, sel.hud[len(in.Entries)])
 		}
 		if err != nil {
 			msg = append(msg, "自動記録に失敗: "+err.Error())

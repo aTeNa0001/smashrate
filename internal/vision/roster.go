@@ -976,6 +976,7 @@ type selectShot struct {
 	uncovered [][]image.Image
 	listed    []bool
 	fresh     [][]image.Image
+	hud       map[int][]hudLook // the match's HUD name labels by player count (see hudname.go)
 }
 
 // rosterMaxAge is how long before the results the select screen may have
@@ -1031,7 +1032,7 @@ func (w *Watcher) selectFrames(start time.Time) *selectShot {
 		}
 		return out
 	}
-	s := &selectShot{frames: settled(w.selFrames, rosterSamples)}
+	s := &selectShot{frames: settled(w.selFrames, rosterSamples), hud: w.hudLooksAfter(w.selAt, start)}
 	for _, f := range w.selSeen {
 		s.uncovered = append(s.uncovered, settled(f, rosterSeen))
 	}
