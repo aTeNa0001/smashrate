@@ -75,6 +75,7 @@ func (w *Watcher) victory(img image.Image, now time.Time) (started bool) {
 	}
 	started = w.vSeen.IsZero() || now.Sub(w.vSeen) > victoryAfter
 	w.vSeen = now
+	w.noteVictory(img, now, started)
 	if started {
 		log.Printf("vision: victory screen")
 		w.mu.Lock()

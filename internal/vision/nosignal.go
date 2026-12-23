@@ -91,6 +91,7 @@ func (w *Watcher) noSignal(img image.Image, now time.Time) bool {
 		w.mu.Lock()
 		w.stats.Asleep, w.stats.AsleepSince = true, now
 		w.mu.Unlock()
+		w.victoryAsleep(now)
 	}
 	return true
 }

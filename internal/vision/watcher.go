@@ -53,7 +53,8 @@ type Watcher struct {
 	kitVictoryAt   time.Time
 	// the victory screen (see victory.go)
 	vFrames int
-	vSeen   time.Time // when it was last seen
+	vSeen   time.Time    // when it was last seen
+	v1      *victorySeen // a 2-player one nothing was recorded for yet (victory1v1.go)
 	// the background writer (ring, results frames): see background
 	bgOnce    sync.Once
 	bg        chan func()
@@ -979,7 +980,12 @@ func (w *Watcher) record(b *burst) {
 		burstLogDir(dir, vote)
 		return
 	}
-	job := &recordJob{dir: dir, img: best.img, samples: append([]image.Image(nil), best.samples...), merged: merged, vote: vote, start: b.start, sel: w.selectFrames(b.start)}
+	w.dispatch(&recordJob{dir: dir, img: best.img, samples: append([]image.Image(nil), best.samples...), merged: merged, vote: vote, start: b.start, sel: w.selectFrames(b.start)})
+}
+
+// dispatch records job: on the record worker when the watcher runs
+// asynchronously, else at once.
+func (w *Watcher) dispatch(job *recordJob) {
 	if !w.async {
 		w.runRecord(job)
 		return
@@ -1268,6 +1274,14 @@ func (w *Watcher) handleWith(img image.Image, samples []image.Image, r *Reading,
 		if unnamed {
 			w.keepSelect(w.jobDir, sel)
 		}
+	}
+	if r.FromVictory && roster != nil && !victoryRanks(r, roster) {
+		log.Printf("vision: the victory screen's runner-up card (port %d, 0 = CPU) does not fit the select screen's seats; not recorded", r.VictoryLoser)
+		roster = nil
+	}
+	if r.FromVictory && roster == nil {
+		w.note("1 対 1 の勝者画面のまま Switch がスリープしましたが、試合前のキャラ選択画面の 2 人と合わせられなかったため記録していません。手動で `record` してください。")
+		return
 	}
 	if r.Page == PageReady && roster == nil {
 		w.note(fmt.Sprintf("試合の順位（%d 人）は読めましたが、リザルト画面が飛ばされ、試合前のキャラ選択画面も読めなかったため、誰が何Pか分からず記録していません。手動で `record` してください。", len(r.Slots)))

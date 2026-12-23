@@ -67,6 +67,11 @@ type Reading struct {
 	// Cards: read from the 1-on-1 card page (cards.go); the slots'
 	// NameRegion and CharRegion are where to read, not the layout's
 	Cards bool
+	// FromVictory: made from a 1-on-1's victory screen (victory1v1.go), the
+	// placements settled with the select screen's seats; VictoryLoser is the
+	// port on the runner-up's card, 0 a CPU's
+	FromVictory  bool
+	VictoryLoser int
 }
 
 // Key is a stable string used to compare consecutive readings.
