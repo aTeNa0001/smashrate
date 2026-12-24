@@ -112,12 +112,15 @@ func (d *Detector) victoryLoser(img image.Image) (port int, ok bool) {
 	return 0, false
 }
 
-// victorySeen is a 2-player victory screen nothing has been recorded for
-// yet (capture goroutine only).
+// victorySeen is a victory screen nothing has been recorded for yet: a
+// 1-on-1's, or one of three or more whose cards were read (capture
+// goroutine only).
 type victorySeen struct {
-	start      time.Time // when the victory screen appeared
-	seen       time.Time // when its card was last read
-	loser      int       // the card's port, 0 a CPU
+	start      time.Time     // when the victory screen appeared
+	seen       time.Time     // when its card was last read
+	loser      int           // the card's port, 0 a CPU
+	cards      *victoryCards // three or more: the cards read instead (victorycards.go)
+	badge      int           // the winner's badge's port colour, 0 when unclear
 	img        image.Image
 	detections int64 // results screens seen in all when it appeared
 }
@@ -141,7 +144,12 @@ func (w *Watcher) noteVictory(img image.Image, now time.Time, started bool) {
 		return
 	}
 	if p, ok := w.det.victoryLoser(img); ok {
-		w.v1.loser, w.v1.seen, w.v1.img = p, now, img
+		w.v1.loser, w.v1.seen, w.v1.img, w.v1.cards = p, now, img, nil
+		return
+	}
+	if v, ok := w.det.readVictoryCards(img); ok {
+		w.v1.loser, w.v1.seen, w.v1.img, w.v1.cards = 0, now, img, &v
+		w.v1.badge = victoryBadge(img)
 	}
 }
 
@@ -160,6 +168,10 @@ func (w *Watcher) victoryAsleep(now time.Time) {
 	w.mu.Unlock()
 	if det != v.detections || !rec.Before(v.start) {
 		return // a results screen was read for it, or something was recorded
+	}
+	if v.cards != nil {
+		w.victoryCardsAsleep(v)
+		return
 	}
 	layout, ok := w.cfg.Layout(2, "")
 	if !ok || len(layout.Slots) != 2 {

@@ -72,6 +72,13 @@ type Reading struct {
 	// port on the runner-up's card, 0 a CPU's
 	FromVictory  bool
 	VictoryLoser int
+	// VictoryCards and VictoryRanks: made from the victory screen of three
+	// or more (victorycards.go), the ports on its cards from 2nd on (0 a
+	// CPU's) and their placements, VictoryBadge the winner's badge's port
+	// (0 unclear); nil for a 1-on-1's
+	VictoryCards []int
+	VictoryRanks []int
+	VictoryBadge int
 }
 
 // Key is a stable string used to compare consecutive readings.

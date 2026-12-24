@@ -36,6 +36,7 @@ var (
 	victoryTwos = []config.Region{
 		victoryTwo,                           // 7 players
 		{X: 0.06, Y: 0.60, W: 0.10, H: 0.17}, // in between
+		{X: 0.03, Y: 0.60, W: 0.10, H: 0.18}, // 3-4 players (x 0.047-0.118)
 		{X: 0.09, Y: 0.60, W: 0.12, H: 0.18}, // 2 players
 	}
 )

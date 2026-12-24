@@ -1275,12 +1275,16 @@ func (w *Watcher) handleWith(img image.Image, samples []image.Image, r *Reading,
 			w.keepSelect(w.jobDir, sel)
 		}
 	}
-	if r.FromVictory && roster != nil && !victoryRanks(r, roster) {
+	switch {
+	case r.FromVictory && r.VictoryCards != nil && roster != nil && !victoryCardRanks(r, roster):
+		log.Printf("vision: the victory screen's cards (ports %v, 0 = CPU; winner's badge %d) do not fit the select screen's seats; not recorded", r.VictoryCards, r.VictoryBadge)
+		roster = nil
+	case r.FromVictory && r.VictoryCards == nil && roster != nil && !victoryRanks(r, roster):
 		log.Printf("vision: the victory screen's runner-up card (port %d, 0 = CPU) does not fit the select screen's seats; not recorded", r.VictoryLoser)
 		roster = nil
 	}
 	if r.FromVictory && roster == nil {
-		w.note("1 対 1 の勝者画面のまま Switch がスリープしましたが、試合前のキャラ選択画面の 2 人と合わせられなかったため記録していません。手動で `record` してください。")
+		w.note(fmt.Sprintf("勝者画面のまま Switch がスリープしましたが、試合前のキャラ選択画面の %d 人と合わせられなかったため記録していません。手動で `record` してください。", len(r.Slots)))
 		return
 	}
 	if r.Page == PageReady && roster == nil {
@@ -1453,7 +1457,9 @@ func (w *Watcher) handleWith(img image.Image, samples []image.Image, r *Reading,
 		}
 	}
 	teams := r.Team
-	if tied && !teams {
+	// a victory screen's cards are each in their own port colour: a team
+	// battle's (team colours) never fits the seats (victoryCardRanks)
+	if tied && !teams && !r.FromVictory {
 		var ranks []int
 		for _, s := range r.Slots {
 			ranks = append(ranks, s.Rank)
