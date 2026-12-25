@@ -44,6 +44,57 @@ var (
 // victoryCardTwo is the glyph signature of the first card's "2".
 const victoryCardTwo uint64 = 0x3e7f270f3e70ff0f
 
+// A team battle's victory screen is drawn differently: no cards, the gold
+// "1" with laurels at the left middle (x 0.04-0.20, y 0.34-0.62) and under
+// it the winning team's name ("BLUE TEAM") in huge white letters with a
+// thick black outline. IsVictory saw none of it, so a team battle whose
+// results were skipped was not even a shadow miss (2026-12-16 18:04).
+//
+// The "1" alone is not enough: a 6- or 7-player results page has a gold
+// "1" there too. The team's name tells them apart: measured on the band
+// under the "1" (x 0.03-0.30, y 0.72-0.88), the team screen is 15% white
+// and 50% black, those results pages 2% white, and no other screen of the
+// testdata has both 12% white and 40% black.
+var (
+	teamVictoryOne  = config.Region{X: 0.02, Y: 0.30, W: 0.20, H: 0.36}
+	teamVictoryName = config.Region{X: 0.03, Y: 0.72, W: 0.27, H: 0.16}
+)
+
+const (
+	teamNameWhite = 12 // per cent of the band at least
+	teamNameBlack = 40
+)
+
+// IsTeamVictory reports whether img is a team battle's victory screen.
+func (d *Detector) IsTeamVictory(img image.Image) bool {
+	if !teamNameShown(img) {
+		return false // cheap: looked at before the numeral is read
+	}
+	var one SlotReading
+	d.readRank(img, teamVictoryOne, &one)
+	return one.Rank == 1
+}
+
+// teamNameShown reports whether the band under the team victory screen's
+// "1" is as white and as black as the team's name makes it.
+func teamNameShown(img image.Image) bool {
+	r := Rect(img.Bounds(), teamVictoryName)
+	n, white, black := 0, 0, 0
+	for y := r.Min.Y; y < r.Max.Y; y += 2 {
+		for x := r.Min.X; x < r.Max.X; x += 2 {
+			cr, cg, cb := rgbAt(img, x, y)
+			n++
+			switch {
+			case cr > 220 && cg > 220 && cb > 220:
+				white++
+			case cr < 40 && cg < 40 && cb < 40:
+				black++
+			}
+		}
+	}
+	return n > 0 && white*100 >= teamNameWhite*n && black*100 >= teamNameBlack*n
+}
+
 const (
 	victoryCheckEvery = 6               // look for the screen every n-th frame (5 a second)
 	victoryAfter      = 6 * time.Second // the same screen within this long is the same victory
@@ -71,14 +122,31 @@ func (d *Detector) IsVictory(img image.Image) bool {
 // the last sighting is the same one).
 func (w *Watcher) victory(img image.Image, now time.Time) (started bool) {
 	w.vFrames++
-	if w.vFrames%victoryCheckEvery != 0 || w.burst != nil || !w.det.IsVictory(img) {
+	if w.vFrames%victoryCheckEvery != 0 || w.burst != nil {
 		return false
+	}
+	team := false
+	if !w.det.IsVictory(img) {
+		if team = w.det.IsTeamVictory(img); !team {
+			return false
+		}
 	}
 	started = w.vSeen.IsZero() || now.Sub(w.vSeen) > victoryAfter
 	w.vSeen = now
-	w.noteVictory(img, now, started)
+	if team {
+		// no cards to record it from at sleep (its ready page does that on
+		// wake); the card readers are not run on it, so another winner's
+		// portrait under the 1-on-1's card region cannot be taken for one
+		w.v1 = nil
+	} else {
+		w.noteVictory(img, now, started)
+	}
 	if started {
-		log.Printf("vision: victory screen")
+		if team {
+			log.Printf("vision: victory screen (team battle)")
+		} else {
+			log.Printf("vision: victory screen")
+		}
 		w.mu.Lock()
 		w.kitVictoryAt = now
 		w.mu.Unlock()
