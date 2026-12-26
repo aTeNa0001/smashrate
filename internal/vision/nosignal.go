@@ -73,6 +73,7 @@ func (w *Watcher) noSignal(img image.Image, now time.Time) bool {
 		}
 		w.sleepCheck = now
 		if IsNoSignal(img) {
+			w.markKeptAsleep(now)
 			return true
 		}
 		w.wake(now)
@@ -92,6 +93,7 @@ func (w *Watcher) noSignal(img image.Image, now time.Time) bool {
 		w.stats.Asleep, w.stats.AsleepSince = true, now
 		w.mu.Unlock()
 		w.victoryAsleep(now)
+		w.saveSelect(now)
 	}
 	return true
 }
@@ -108,6 +110,7 @@ func (w *Watcher) wake(now time.Time) {
 		w.selSlept += now.Sub(w.asleepAt)
 	}
 	w.asleepAt = time.Time{}
+	w.dropKeptSelect()
 	w.awayAt = time.Time{} // the time asleep is counted above, not as away too
 	w.asleep, w.nsSince = false, time.Time{}
 	w.lastChange = now

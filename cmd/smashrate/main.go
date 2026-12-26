@@ -250,6 +250,7 @@ func serve(cfg config.Config, c *core.Core) error {
 		if err != nil {
 			return err
 		}
+		w.KeepSelectOverRestarts()
 		watcher = w
 		opts.Vision = w
 	}

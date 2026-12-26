@@ -115,6 +115,10 @@ type Watcher struct {
 	selSlept                  time.Duration   // the Switch asleep, or another machine shown, since selAt (see selectFrames)
 	selArea                   image.Rectangle // the picture's area when the select screen was seen
 	awayAt                    time.Time       // the latest frame, when it was another machine's (see noteAway)
+	// the select screen kept on disk over a restart (see roster_kept.go)
+	keepSel  bool
+	keeper   selectKeeper
+	keptMark time.Time
 }
 
 // burst is one appearance of the results screen: every reading made while
@@ -819,6 +823,8 @@ func (w *Watcher) idle(ctx context.Context, open func() (FrameSource, error)) Fr
 			if live = !IsNoSignal(w.area.frame(last)); live {
 				w.wake(w.now())
 				w.Process(last)
+			} else {
+				w.markKeptAsleep(w.now())
 			}
 		}
 		w.Flush()
