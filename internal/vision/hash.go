@@ -113,6 +113,7 @@ func WhiteHash(img image.Image, r image.Rectangle, cols, rows int) uint64 {
 	}
 	cw := float64(r.Dx()) / float64(cols)
 	ch := float64(r.Dy()) / float64(rows)
+	board := yuyvOf(img) // the capture board's frame: read directly
 	for gy := 0; gy < rows; gy++ {
 		for gx := 0; gx < cols; gx++ {
 			x0, x1 := r.Min.X+int(float64(gx)*cw), r.Min.X+int(float64(gx+1)*cw)
@@ -127,8 +128,11 @@ func WhiteHash(img image.Image, r image.Rectangle, cols, rows int) uint64 {
 			n, white := 0, 0
 			for y := y0; y < y1; y += sy {
 				for x := x0; x < x1; x += sx {
-					cr, cg, cb := rgbAt(img, x, y)
-					if cr > 200 && cg > 200 && cb > 200 {
+					if board != nil {
+						if board.white(x, y) {
+							white++
+						}
+					} else if cr, cg, cb := rgbAt(img, x, y); cr > 200 && cg > 200 && cb > 200 {
 						white++
 					}
 					n++

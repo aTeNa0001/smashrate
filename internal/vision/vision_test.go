@@ -4,6 +4,7 @@ import (
 	"image"
 	"image/color"
 	"math/rand"
+	"sort"
 	"strings"
 	"testing"
 
@@ -153,7 +154,7 @@ func TestTeachDetectAndRecord(t *testing.T) {
 	w.Process(f1)
 	w.Flush()
 	feed(w, f1) // shown again within the cooldown: not recorded twice
-	ms, _ := c.Matches(10, 0)
+	ms, _ := newestFirst(c)
 	if len(ms) != 1 {
 		t.Fatalf("expected 1 recorded match, got %d; msgs=%v", len(ms), msgs)
 	}
@@ -164,10 +165,11 @@ func TestTeachDetectAndRecord(t *testing.T) {
 	// a frame with a known rank but unknown character: match recorded without
 	// the character, crop stashed, learnable afterwards.
 	f2 := frame(cfg, 2, []int64{31, 12}, []int64{22, 21}, 41, 42) // P2 wins, P1 plays unknown char
+	w.lastMatch = 0                                               // another match (no gameplay is fed here)
 	w.Process(f2)
 	w.Process(f2)
 	w.Flush()
-	ms, _ = c.Matches(10, 0)
+	ms, _ = newestFirst(c)
 	if len(ms) != 2 {
 		t.Fatalf("expected 2 matches, got %d; msgs=%v", len(ms), msgs)
 	}
@@ -212,15 +214,16 @@ func TestNameTagsIdentifyPlayersWithoutPorts(t *testing.T) {
 		t.Fatal(err)
 	}
 	feed(w, f1)
-	ms, _ := c.Matches(10, 0)
+	ms, _ := newestFirst(c)
 	if len(ms) != 1 || ms[0].Entries[0].PlayerName != "Taro" || ms[0].Entries[1].PlayerName != "Hanako" {
 		t.Fatalf("name-tag identification failed: %+v msgs=%v", ms, msgs)
 	}
 
 	// players swap seats: names follow the tags, not the ports
+	w.lastMatch = 0 // a match played in between
 	f2 := frame(cfg, 2, []int64{12, 11}, []int64{21, 22}, 42, 41)
 	feed(w, f2)
-	ms, _ = c.Matches(10, 0)
+	ms, _ = newestFirst(c)
 	if len(ms) != 2 || ms[0].Entries[0].PlayerName != "Hanako" || ms[0].Entries[0].Rank != 1 {
 		t.Fatalf("swapped seats: %+v", ms[0].Entries)
 	}
@@ -228,7 +231,7 @@ func TestNameTagsIdentifyPlayersWithoutPorts(t *testing.T) {
 	// a newcomer with an unknown tag: nothing recorded, tag stashed, learnable
 	f3 := frame(cfg, 2, []int64{11, 12}, []int64{21, 22}, 41, 77)
 	feed(w, f3)
-	if ms, _ = c.Matches(10, 0); len(ms) != 2 {
+	if ms, _ = newestFirst(c); len(ms) != 2 {
 		t.Fatalf("unknown tag should block recording, got %d matches", len(ms))
 	}
 	pend := w.Pending()
@@ -249,7 +252,7 @@ func TestNameTagsIdentifyPlayersWithoutPorts(t *testing.T) {
 		t.Fatal("learning a name tag should create the player")
 	}
 	feed(w, f3)
-	if ms, _ = c.Matches(10, 0); len(ms) != 3 || ms[0].Entries[1].PlayerName != "Jiro" {
+	if ms, _ = newestFirst(c); len(ms) != 3 || ms[0].Entries[1].PlayerName != "Jiro" {
 		t.Fatalf("after learning the tag: %+v", ms)
 	}
 }
@@ -323,7 +326,7 @@ func TestOCRRegistersNewcomersOnce(t *testing.T) {
 	w.SetOCR(fake)
 
 	feed(w, f1)
-	ms, _ := c.Matches(10, 0)
+	ms, _ := newestFirst(c)
 	if len(ms) != 1 {
 		t.Fatalf("expected the match to be recorded via OCR, got %d; msgs=%v", len(ms), msgs)
 	}
@@ -344,8 +347,9 @@ func TestOCRRegistersNewcomersOnce(t *testing.T) {
 	}
 
 	// same tags again: matched by hash, no OCR
+	w.lastMatch = 0                                                  // a match played in between
 	feed(w, frame(cfg, 2, []int64{12, 11}, []int64{21, 22}, 42, 41)) // seats swapped, Hanako (now P1) wins
-	ms, _ = c.Matches(10, 0)
+	ms, _ = newestFirst(c)
 	if len(ms) != 2 || ms[0].Entries[0].PlayerName != "Hanako" || ms[0].Entries[0].Rank != 1 || ms[0].Entries[1].PlayerName != "たろう" {
 		t.Fatalf("second match: %+v; msgs=%v", ms[0].Entries, msgs)
 	}
@@ -356,7 +360,7 @@ func TestOCRRegistersNewcomersOnce(t *testing.T) {
 	// OCR reads nothing: not recorded, crop stashed for manual labelling
 	f3 := frame(cfg, 2, []int64{11, 12}, []int64{21, 22}, 41, 99)
 	feed(w, f3)
-	if ms, _ = c.Matches(10, 0); len(ms) != 2 {
+	if ms, _ = newestFirst(c); len(ms) != 2 {
 		t.Fatal("unreadable tag must block recording")
 	}
 	if p := w.Pending(); len(p) != 1 {
@@ -368,8 +372,9 @@ func TestOCRRegistersNewcomersOnce(t *testing.T) {
 	l4, _ := cfg.Layout(2, "")
 	cr := Crop(f4, Rect(f4.Bounds(), l4.Slots[1].Name))
 	fake.byHash[DHash(cr, cr.Bounds())] = "P 2"
+	w.lastMatch = 0 // a match played in between
 	feed(w, f4)
-	ms, _ = c.Matches(10, 0)
+	ms, _ = newestFirst(c)
 	if len(ms) != 3 || ms[0].Rated || !ms[0].Entries[1].CPU {
 		t.Fatalf("a placeholder tag records an unrated match with a CPU entry: %+v", ms)
 	}
@@ -413,7 +418,7 @@ func TestOCRLearnsCharactersRanksAndSkipsCPUs(t *testing.T) {
 	_ = b
 
 	feed(w, f1)
-	ms, _ := c.Matches(10, 0)
+	ms, _ := newestFirst(c)
 	if len(ms) != 1 {
 		t.Fatalf("expected a recorded match, got %d", len(ms))
 	}
@@ -423,12 +428,12 @@ func TestOCRLearnsCharactersRanksAndSkipsCPUs(t *testing.T) {
 	}
 	calls := fake.calls
 	// everything is now learned: the same screen needs no OCR at all
-	w.lastSeen = ""
+	w.lastMatch = 0
 	feed(w, f1)
 	if fake.calls != calls {
 		t.Fatalf("expected no further OCR, got %d more calls", fake.calls-calls)
 	}
-	if ms, _ = c.Matches(10, 0); len(ms) != 2 {
+	if ms, _ = newestFirst(c); len(ms) != 2 {
 		t.Fatal("second identical screen should record again after cooldown reset")
 	}
 
@@ -438,8 +443,9 @@ func TestOCRLearnsCharactersRanksAndSkipsCPUs(t *testing.T) {
 	fake.byHash[hashOf(f2, layout.Slots[1].Name)] = "コ ン ピ ュ ー タ ー 2"
 	var msgs []string
 	w.notify = func(s string) { msgs = append(msgs, s) }
+	w.lastMatch = 0 // another match, not the last one read again (same placements)
 	feed(w, f2)
-	if ms, _ = c.Matches(10, 0); len(ms) != 3 || ms[0].Rated {
+	if ms, _ = newestFirst(c); len(ms) != 3 || ms[0].Rated {
 		t.Fatalf("match with a CPU must be recorded unrated: %+v", ms)
 	}
 	if len(w.Pending()) != 0 || len(msgs) != 1 || !strings.Contains(msgs[0], "CPU") {
@@ -447,7 +453,7 @@ func TestOCRLearnsCharactersRanksAndSkipsCPUs(t *testing.T) {
 	}
 	// and the CPU tag is remembered as a placeholder: no OCR next time
 	calls = fake.calls
-	w.lastSeen = ""
+	w.lastMatch = 0
 	feed(w, f2)
 	if fake.calls != calls {
 		t.Fatal("placeholder tag should be matched by hash, not OCR'd again")
@@ -487,7 +493,7 @@ func TestTeamBattleResultsScreen(t *testing.T) {
 		t.Fatal(err)
 	}
 	feed(w, tf)
-	ms, _ := c.Matches(10, 0)
+	ms, _ := newestFirst(c)
 	if len(ms) != 1 || ms[0].Mode != core.ModeTeam {
 		t.Fatalf("team screen should record a team battle: %+v", ms)
 	}
@@ -502,9 +508,11 @@ func TestTeamBattleResultsScreen(t *testing.T) {
 		t.Fatalf("winners = %v", w)
 	}
 
-	// distinct placements on the same screen: a free-for-all
+	// distinct placements on the same screen: a free-for-all (another
+	// match, not the team battle read again)
+	w.lastMatch = 0
 	feed(w, ff)
-	ms, _ = c.Matches(10, 0)
+	ms, _ = newestFirst(c)
 	if len(ms) != 2 || ms[0].Mode != core.ModeFFA {
 		t.Fatalf("distinct placements should record a free-for-all: %+v", ms)
 	}
@@ -512,10 +520,10 @@ func TestTeamBattleResultsScreen(t *testing.T) {
 	// everyone tied: nothing to rate, nothing recorded
 	var msgs []string
 	w.notify = func(s string) { msgs = append(msgs, s) }
-	w.lastSeen = ""
+	w.lastMatch = 0
 	all := frameMode(cfg, 4, "", []int64{11, 12, 13, 14}, []int64{21, 21, 21, 21}, 41, 42, 43, 44)
 	feed(w, all)
-	if ms, _ = c.Matches(10, 0); len(ms) != 2 || len(msgs) != 1 || !strings.Contains(msgs[0], "全員が同順位") {
+	if ms, _ = newestFirst(c); len(ms) != 2 || len(msgs) != 1 || !strings.Contains(msgs[0], "全員が同順位") {
 		t.Fatalf("all tied: matches=%d msgs=%v", len(ms), msgs)
 	}
 }
@@ -564,8 +572,18 @@ func TestTiedPlacementsWithPortColoursAreAFreeForAll(t *testing.T) {
 	}
 	w, _ := NewWatcher(cfg, c, t.TempDir(), func(string) {})
 	feed(w, f)
-	ms, _ := c.Matches(10, 0)
+	ms, _ := newestFirst(c)
 	if len(ms) != 1 || ms[0].Mode != core.ModeFFA {
 		t.Fatalf("ties on differently coloured panels are a free-for-all: %+v", ms)
 	}
+}
+
+// newestFirst lists the matches in the order they were recorded, newest
+// first. Matches(…) orders by played_at, the wall clock at recording; the
+// clock of the Docker VM the tests run in can step back by a second, which
+// reordered two matches recorded within the same second.
+func newestFirst(c *core.Core) ([]core.Match, error) {
+	ms, err := c.Matches(10, 0)
+	sort.Slice(ms, func(i, j int) bool { return ms[i].ID > ms[j].ID })
+	return ms, err
 }

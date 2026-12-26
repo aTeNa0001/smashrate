@@ -120,8 +120,13 @@ Slack の通知リンクも `base_url` が https になっているのでその�
 ```powershell
 go build -o smashrate.exe ./cmd/smashrate
 powershell -ExecutionPolicy Bypass -File deploy\install-task.ps1    # ログオン時に serve、落ちたら再起動
-schtasks /Create /TN smashrate-backup /SC DAILY /ST 04:00 /TR "powershell -ExecutionPolicy Bypass -File C:\path\to\deploy\backup.ps1"
+copy deploy\backup.ps1 C:\smashrate\    # smashrate.exe と同じフォルダーに置く（そこを基準に動く）
+schtasks /Create /TN smashrate-backup /SC DAILY /ST 04:00 /TR "powershell -NoProfile -ExecutionPolicy Bypass -File C:\smashrate\backup.ps1"
 ```
+
+バックアップは `smashrate.exe backup` が、稼働中でも整合した 1 ファイル（`data\backup\smashrate-YYYYMMDD.db`、30 日分）を書き、
+結果を `data\backup\backup.log` に追記する。失敗するとタスクの結果が 1 になる。
+復元は serve を止め、そのファイルを `data\smashrate.db` に置き換え、古い `smashrate.db-wal` / `-shm` を消してから起動する。
 
 ## 4b. リモート保守（オフィスのミニPCに外から入る）
 

@@ -225,9 +225,20 @@ func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, "/", http.StatusSeeOther)
 }
 
-// safeNext only allows local paths as the post-login destination.
+// safeNext only allows local paths as the post-login destination. Browsers
+// read a backslash as a slash and drop tabs and newlines, so "/\evil.com" and
+// "/<tab>/evil.com" mean "//evil.com" to them: both are refused, as is
+// anything that parses with a scheme or host.
 func safeNext(n string) string {
-	if n == "" || !strings.HasPrefix(n, "/") || strings.HasPrefix(n, "//") {
+	if n == "" || n[0] != '/' || strings.HasPrefix(n, "//") || strings.ContainsAny(n, "\\") {
+		return "/"
+	}
+	for _, r := range n {
+		if r < 0x20 || r == 0x7f {
+			return "/"
+		}
+	}
+	if u, err := url.Parse(n); err != nil || u.Scheme != "" || u.Host != "" {
 		return "/"
 	}
 	return n

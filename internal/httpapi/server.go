@@ -104,6 +104,15 @@ func New(c *core.Core, opt Options) (*Server, error) {
 			}
 			return strconv.Itoa(d)
 		},
+		"byRank": byRank,
+		// arguments for a sub-template: dict "Key" value "Key2" value2
+		"dict": func(kv ...any) map[string]any {
+			m := map[string]any{}
+			for i := 0; i+1 < len(kv); i += 2 {
+				m[fmt.Sprint(kv[i])] = kv[i+1]
+			}
+			return m
+		},
 		"seq": func(n int) []int {
 			s := make([]int, n)
 			for i := range s {
@@ -371,18 +380,20 @@ func writeErr(w http.ResponseWriter, status int, err error) {
 type scopeOption struct {
 	Scope string
 	Label string
+	Char  bool // a per-character rating (shown in its own row)
 }
 
 func (s *Server) scopeOptions() []scopeOption {
 	opts := []scopeOption{
-		{core.ScopeOverall, "総合"},
-		{core.ScopeMode(core.Mode1v1), "1on1"},
-		{core.ScopeMode(core.ModeFFA), "乱闘"},
-		{core.ScopeMode(core.ModeTeam), "チーム"},
+		{core.ScopeEveryChar, "キャラ別", false},
+		{core.ScopeOverall, "総合", false},
+		{core.ScopeMode(core.Mode1v1), "1on1", false},
+		{core.ScopeMode(core.ModeFFA), "乱闘", false},
+		{core.ScopeMode(core.ModeTeam), "チーム", false},
 	}
 	usage, _ := s.core.CharacterUsage()
 	for _, u := range usage {
-		opts = append(opts, scopeOption{core.ScopeChar(u.Key), u.Name})
+		opts = append(opts, scopeOption{core.ScopeChar(u.Key), u.Name, true})
 	}
 	return opts
 }
@@ -390,7 +401,9 @@ func (s *Server) scopeOptions() []scopeOption {
 func (s *Server) index(w http.ResponseWriter, r *http.Request) {
 	scope := r.URL.Query().Get("scope")
 	if scope == "" {
-		scope = core.ScopeOverall
+		// each player's rating with each fighter they play (asked for on
+		// 2026-11-27); 総合 and the modes are a click away
+		scope = core.ScopeEveryChar
 	}
 	lb, err := s.core.Leaderboard(scope)
 	if err != nil {
@@ -412,7 +425,10 @@ func (s *Server) index(w http.ResponseWriter, r *http.Request) {
 			label = o.Label
 		}
 	}
-	s.render(w, r, "index", map[string]any{"Leaderboard": lb, "Recent": recent, "Usage": usage, "Scope": scope, "ScopeLabel": label, "Scopes": opts, "NeedTeach": needTeach, "PendingCount": pending})
+	// the sidebar: who played most lately (asked for on 2026-11-28)
+	day, _ := s.core.PlayCounts(time.Now().Add(-24*time.Hour), 10)
+	week, _ := s.core.PlayCounts(time.Now().Add(-7*24*time.Hour), 10)
+	s.render(w, r, "index", map[string]any{"Leaderboard": lb, "Recent": recent, "Usage": usage, "Scope": scope, "ScopeLabel": label, "Scopes": opts, "NeedTeach": needTeach, "PendingCount": pending, "PlayedDay": day, "PlayedWeek": week})
 }
 
 func (s *Server) editForm(w http.ResponseWriter, r *http.Request) {

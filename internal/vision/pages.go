@@ -3,10 +3,14 @@ package vision
 import (
 	"fmt"
 	"image"
+	"log"
+	"math/bits"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 
+	"github.com/aTeNa0001/smashrate/internal/characters"
 	"github.com/aTeNa0001/smashrate/internal/config"
 	"github.com/aTeNa0001/smashrate/internal/core"
 	"github.com/aTeNa0001/smashrate/internal/ocr"
@@ -78,13 +82,22 @@ func readyRankRegion(slot config.Slot) config.Region {
 // screenPage reports which page of layout's results screen img is, if any:
 // both the first panel's text and the full-width band must match a
 // template learned for that page of this layout.
-func (d *Detector) screenPage(img image.Image, layout config.Layout) (string, bool) {
+//
+// It runs for every layout on every frame, so the hashes are taken through
+// memo (one frame's hashes by region: the results and detail pages hash the
+// same regions, and every layout's ready page the same band), and the band
+// only once the panel has matched (2026-11-27: these hashes were half of
+// the capture loop's time, almost all of it on frames that match nothing).
+func (d *Detector) screenPage(img image.Image, layout config.Layout, memo whiteMemo) (string, bool) {
+	b := img.Bounds()
 	for _, page := range Pages {
 		want := pageLabel(layout, page)
-		ph, bh := pageHashes(img, layout, page)
+		s, bd := pageRegions(layout, page)
+		ph := memo.hash(img, Rect(b, s), 8, 8)
 		if label, _, ok := d.classify(KindScreen, ph, d.cfg.ScreenThreshold); !ok || label != want {
 			continue
 		}
+		bh := memo.hash(img, Rect(b, bd), 32, 2)
 		if label, _, ok := d.classify(KindBand, bh, d.cfg.BandThreshold); ok && label == want {
 			return page, true
 		}
@@ -92,9 +105,36 @@ func (d *Detector) screenPage(img image.Image, layout config.Layout) (string, bo
 	return "", false
 }
 
+// whiteMemo keeps one frame's WhiteHashes by region and grid.
+type whiteMemo map[whiteKey]uint64
+
+type whiteKey struct {
+	r          image.Rectangle
+	cols, rows int
+}
+
+func (m whiteMemo) hash(img image.Image, r image.Rectangle, cols, rows int) uint64 {
+	k := whiteKey{r, cols, rows}
+	if h, ok := m[k]; ok {
+		return h
+	}
+	h := WhiteHash(img, r, cols, rows)
+	m[k] = h
+	return h
+}
+
 // readRank reads the numeral in region r.
 func (d *Detector) readRank(img image.Image, r config.Region, sr *SlotReading) {
-	sig, ok := ocr.GlyphSignature(Crop(img, Rect(img.Bounds(), r)))
+	rect := Rect(img.Bounds(), r)
+	if !anyNumeralInk(img, rect) {
+		// nothing bright enough to be a numeral: what GlyphSignature would
+		// find too, without copying and labelling the crop (the dark frames
+		// between screens pass every ready column's test, and every column
+		// of every layout was read on each of them)
+		sr.RankDist = 64
+		return
+	}
+	sig, ok := ocr.GlyphSignature(Crop(img, rect))
 	if !ok {
 		sr.RankDist = 64
 		return
@@ -107,10 +147,149 @@ func (d *Detector) readRank(img image.Image, r config.Region, sr *SlotReading) {
 	}
 }
 
+// anyNumeralInk reports whether r holds a pixel of numeral ink (bright,
+// not laurel green: ocr's isNumeralInk), looking at every third pixel. A
+// placement numeral is tens of pixels tall and wide, its strokes far wider
+// than three, so one is never missed.
+func anyNumeralInk(img image.Image, r image.Rectangle) bool {
+	for y := r.Min.Y; y < r.Max.Y; y += 3 {
+		for x := r.Min.X; x < r.Max.X; x += 3 {
+			cr, cg, cb := rgbAt(img, x, y)
+			if (299*int(cr)+587*int(cg)+114*int(cb))/1000 < 120 {
+				continue
+			}
+			if !(int(cg) > int(cr)*115/100 && int(cg) > int(cb)*3/2) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// readDroppingRank looks for a numeral that has not landed yet. On the
+// narrow 5-8 player panels the placements drop in from above, and when the
+// results screen is skipped at once the only frame seen can show them
+// still on their way (2026-11-21 04:29: 1P's 7 and 2P's 6 a tenth of the
+// screen above their place, unread, so the match was not recorded). The
+// same window is tried a step higher at a time; the first numeral that
+// matches is taken. Measured on 21 settled panels, a raised window never
+// matched a wrong numeral (it reads the right one or none).
+func (d *Detector) readDroppingRank(img image.Image, r config.Region, sr *SlotReading) {
+	for k := 1; k <= 7; k++ {
+		up := r
+		up.Y -= 0.02 * float64(k)
+		if up.Y < 0 {
+			return
+		}
+		var t SlotReading
+		d.readRank(img, up, &t)
+		if t.Rank > 0 {
+			sr.Rank, sr.RankHash, sr.RankDist = t.Rank, t.RankHash, t.RankDist
+			return
+		}
+	}
+}
+
+// PageSelect names the character select screen for TeachPage.
+const PageSelect = "select"
+
+// teachSelect stores the select screen's name boxes as their players'
+// (existing players only; "" skips a box). For a tag OCR cannot read at
+// all: Windows OCR returns nothing for a lone character, and 「あ」's
+// matches went unrecorded all evening on 2026-11-27.
+//
+// chars, when given, teaches the portraits the same way: one fighter per
+// box ("" skips one), for a fighter whose name over the portrait OCR does
+// not read.
+func teachSelect(c *core.Core, img image.Image, names, chars []string) (err error) {
+	boxes, hidden := findNameBoxes(img)
+	if boxes == nil {
+		return fmt.Errorf("no name boxes: not the select screen")
+	}
+	if len(names) == 0 && len(chars) == 0 {
+		return fmt.Errorf("give -names or -chars, one per box")
+	}
+	if len(names) != 0 && len(names) != len(boxes) {
+		return fmt.Errorf("%d name boxes, %d names given (one per box, \"\" to skip)", len(boxes), len(names))
+	}
+	if len(chars) != 0 && len(chars) != len(boxes) {
+		return fmt.Errorf("%d boxes, %d fighters given (one per box, \"\" to skip)", len(boxes), len(chars))
+	}
+	keys := make([]string, len(chars))
+	hashes := make([]uint64, len(chars))
+	for i, ch := range chars {
+		if ch = strings.TrimSpace(ch); ch == "" {
+			continue
+		}
+		k, ok := characters.Resolve(ch)
+		if !ok {
+			return fmt.Errorf("unknown fighter %q", ch)
+		}
+		h, ok := portraitHash(img, boxes[i])
+		if !ok {
+			return fmt.Errorf("box %d shows no fighter's portrait: take a frame where it does", i+1)
+		}
+		keys[i], hashes[i] = k.Key, h
+	}
+	defer func() {
+		// after the names checked out
+		for i, k := range keys {
+			if k != "" && err == nil {
+				err = c.AddTemplate(KindRosterChar, k, hashes[i])
+			}
+		}
+	}()
+	players, err := c.Players()
+	if err != nil {
+		return err
+	}
+	for i, n := range names {
+		n = strings.TrimSpace(n)
+		if n == "" {
+			continue
+		}
+		if hidden[i] {
+			return fmt.Errorf("box %d is under a cursor: take a frame where it shows", i+1)
+		}
+		if !slices.ContainsFunc(players, func(p core.Player) bool { return p.Name == n }) {
+			return fmt.Errorf("no player %q (register them first)", n)
+		}
+		if err := c.AddTemplate(KindRosterName, n, boxHash(img, boxes[i])); err != nil {
+			return err
+		}
+		if t := textHash(img, boxes[i]); t != 0 {
+			// a taught name is the truth: the same text under another
+			// person's name was learned wrong, and would keep this one
+			// from deciding anything (see learnText)
+			ts, err := c.Templates(KindRosterText)
+			if err != nil {
+				return err
+			}
+			for _, tp := range ts {
+				if tp.Label != n && !strings.HasPrefix(tp.Label, "#") && Hamming(tp.Hash, t) <= textSure {
+					if err := c.DeleteTemplate(tp.ID); err != nil {
+						return err
+					}
+					log.Printf("vision: teach: box %d is %s's: forgot its text learned as %s's (template %d)", i+1, n, tp.Label, tp.ID)
+				}
+			}
+			if err := c.AddTemplate(KindRosterText, n, t); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 // TeachPage registers a page of a layout's results screen from a known
 // frame (see Teach for the arguments). The ready page teaches the screen
 // and the numerals; the detail page the screen, captions and name tags.
+// The select screen (page "select") teaches the name boxes, left to right,
+// as names' players.
 func TeachPage(c *core.Core, cfg config.VisionConfig, img image.Image, players int, mode, page string, chars, ranks, names []string) error {
+	if page == PageSelect {
+		return teachSelect(c, img, names, chars)
+	}
 	layout, ok := cfg.Layout(players, mode)
 	if !ok {
 		return fmt.Errorf("no layout for %d players (mode %q)", players, mode)
@@ -120,6 +299,9 @@ func TeachPage(c *core.Core, cfg config.VisionConfig, img image.Image, players i
 	}
 	ph, bh := pageHashes(img, layout, page)
 	label := pageLabel(layout, page)
+	if bits.OnesCount64(ph) < minScreenBits {
+		return fmt.Errorf("nothing where the %s page has its text: not that page", label)
+	}
 	if err := c.AddTemplate(KindScreen, label, ph); err != nil {
 		return err
 	}
@@ -159,7 +341,9 @@ func TeachPage(c *core.Core, cfg config.VisionConfig, img image.Image, players i
 				if err != nil {
 					return err
 				}
-				if err := c.AddTemplate(KindName, p.Name, TagHash(img, Rect(b, nameRegion))); err != nil {
+				if h := TagHash(img, Rect(b, nameRegion)); !tagSeen(h) {
+					log.Printf("vision: teach: column %d shows no name tag text; its name is not learned", i+1)
+				} else if err := c.AddTemplate(KindName, p.Name, h); err != nil {
 					return err
 				}
 			}
@@ -178,13 +362,43 @@ func TeachPage(c *core.Core, cfg config.VisionConfig, img image.Image, players i
 // and to keep as evidence. A burst seen only on the ready page has no
 // identity and cannot be recorded.
 func mergeBurst(b *burst) (merged *Reading, identity *burstEntry) {
+	refused := outvotedCounts(b)
 	for _, k := range b.order {
 		e := b.readings[k]
-		if e.reading.Page == PageReady {
+		if e.reading.Page == PageReady || refused[e.reading.Players] {
 			continue
 		}
-		if identity == nil || e.count > identity.count || (e.count == identity.count && e.last.After(identity.last)) {
+		// the results page wins over the detail page whatever the counts:
+		// it is the page that shows everything (and the one people expect
+		// as evidence), and the panel colours that tell CPUs and teams
+		// apart were measured on it
+		better := identity == nil
+		if !better {
+			eRes, iRes := e.reading.Page == PageResults, identity.reading.Page == PageResults
+			switch {
+			case eRes != iRes:
+				better = eRes
+			default:
+				better = e.count > identity.count || (e.count == identity.count && e.last.After(identity.last))
+			}
+		}
+		if better {
 			identity = e
+		}
+	}
+	readyOnly := identity == nil
+	if readyOnly {
+		// only the ready page was seen: the placements are all there is, and
+		// the names come from the select screen (see roster.go); the most
+		// frequent reading decides the player count
+		for _, k := range b.order {
+			e := b.readings[k]
+			if e.reading.Page != PageReady && refused[e.reading.Players] {
+				continue
+			}
+			if identity == nil || e.count > identity.count {
+				identity = e
+			}
 		}
 	}
 	if identity == nil {
@@ -196,6 +410,7 @@ func mergeBurst(b *burst) (merged *Reading, identity *burstEntry) {
 	type votes map[string]int
 	for i := range m.Slots {
 		ranks, names, chars := votes{}, votes{}, votes{}
+		seen := 0 // frames of a page that shows the tags
 		rankSlot := map[string]SlotReading{}
 		nameSlot := map[string]SlotReading{}
 		charSlot := map[string]SlotReading{}
@@ -212,6 +427,7 @@ func mergeBurst(b *burst) (merged *Reading, identity *burstEntry) {
 				rankSlot[key] = s
 			}
 			if r.Page != PageReady {
+				seen += e.count
 				switch {
 				case s.Placeholder:
 					names["#"] += e.count
@@ -235,6 +451,14 @@ func mergeBurst(b *burst) (merged *Reading, identity *burstEntry) {
 		if k := top(names); k != "" {
 			o := nameSlot[k]
 			s.Name, s.Placeholder, s.NameDist, s.NameHash = o.Name, o.Placeholder, o.NameDist, o.NameHash
+			// A name read on one frame of many, where the others knew no
+			// name, may be a tag still sliding in that hashed close to
+			// someone else's (live 2026-11-21 15:11: one frame of 12 named
+			// 1P "ゆげどおしをまたあか", the rest nobody, and that one vote
+			// won), or the one frame a sparkle spared. It is kept but marked
+			// weak: the record worker checks it with OCR (see handle). A
+			// screen seen for only a frame or two keeps its single vote.
+			s.NameWeak = k != "#" && names[k] == 1 && seen >= 3
 		}
 		if k := top(chars); k != "" {
 			o := charSlot[k]
@@ -242,11 +466,48 @@ func mergeBurst(b *burst) (merged *Reading, identity *burstEntry) {
 		}
 	}
 	m.Page = PageResults
+	if readyOnly {
+		m.Page = PageReady
+	}
 	fillMissingRank(&m)
 	for i := range m.Slots {
 		m.Slots[i].Winner = m.Slots[i].Rank == 1
 	}
 	return &m, identity
+}
+
+// outvotedCounts are the player counts whose header pages (results, detail,
+// cards) are not this appearance's: seen for a frame or two while the ready
+// page of another player count was seen at least five times as often, and
+// five times or more. The ready page's count is its columns, which do not
+// move; a page with headers caught while its cards drop in can look like
+// another count's. Live 2026-12-12 16:57: the first frame of a 5-player
+// card page, two of its numerals not yet there, read as the 3-player card
+// page, and that one frame decided against 24 frames of the 5-player ready
+// page: the match was not recorded (2026-12-08 22:52 the same with seven
+// players, refused since by the numerals in between; here there were none).
+func outvotedCounts(b *burst) map[int]bool {
+	ready, shown := map[int]int{}, map[int]int{}
+	for _, k := range b.order {
+		e := b.readings[k]
+		if e.reading.Page == PageReady {
+			ready[e.reading.Players] += e.count
+		} else {
+			shown[e.reading.Players] += e.count
+		}
+	}
+	var refused map[int]bool
+	for p, n := range shown {
+		for q, m := range ready {
+			if q != p && m >= 5 && m >= 5*n {
+				if refused == nil {
+					refused = map[int]bool{}
+				}
+				refused[p] = true
+			}
+		}
+	}
+	return refused
 }
 
 // top is the key with the most votes (the smallest key on a tie, so the

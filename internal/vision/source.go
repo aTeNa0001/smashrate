@@ -7,9 +7,11 @@ import (
 	_ "image/jpeg" // saved appearances are JPEG
 	"image/png"
 	"io"
+	"log"
 	"os"
 	"os/exec"
 	"strconv"
+	"sync"
 
 	"github.com/aTeNa0001/smashrate/internal/config"
 )
@@ -20,13 +22,21 @@ type FrameSource interface {
 	Close() error
 }
 
-// FFmpegSource reads raw RGB frames from an ffmpeg subprocess attached to
-// the capture board. ffmpeg handles every OS/device quirk; we only read bytes.
+// FFmpegSource reads raw frames from an ffmpeg subprocess attached to the
+// capture board. ffmpeg handles every OS/device quirk; we only read bytes.
+//
+// The pipe is drained on a goroutine of its own and Next hands out the
+// newest frame, skipping any that came while the watcher was busy. It used
+// to read one frame per Next: when the watcher took longer than a frame
+// (33 ms at 30 fps on the mini PC, with the card pages checked on every
+// frame), ffmpeg blocked, dshow dropped frames and the fps filter padded
+// the gaps with copies of the last one, so the watcher fell minutes behind
+// and saw a new picture every 5-10 s; a whole evening of matches went
+// unrecorded (2026-11-23 22:40-23:05).
 type FFmpegSource struct {
 	cmd    *exec.Cmd
-	out    io.ReadCloser
-	w, h   int
 	cancel context.CancelFunc
+	*latestFrames
 }
 
 // OpenFFmpeg starts ffmpeg for the configured device.
@@ -62,25 +72,85 @@ func OpenFFmpeg(cfg config.VisionConfig) (*FFmpegSource, error) {
 		cancel()
 		return nil, fmt.Errorf("start ffmpeg: %w", err)
 	}
-	return &FFmpegSource{cmd: cmd, out: out, w: w, h: h, cancel: cancel}, nil
-}
-
-// Next blocks for the next frame. ffmpeg passes the board's packed YUYV
-// through untouched (see YUYV); converting every pixel to RGB in ffmpeg
-// cost a whole core at 1080p30.
-func (s *FFmpegSource) Next() (image.Image, error) {
-	img := NewYUYV(s.w, s.h)
-	if _, err := io.ReadFull(s.out, img.Pix); err != nil {
-		return nil, err
-	}
-	return img, nil
+	return &FFmpegSource{cmd: cmd, cancel: cancel, latestFrames: readLatest(out, w, h)}, nil
 }
 
 // Close stops ffmpeg.
 func (s *FFmpegSource) Close() error {
 	s.cancel()
 	_ = s.cmd.Wait()
+	read, skipped := s.counts()
+	if skipped > 0 {
+		log.Printf("vision: capture closed: %d frames read, %d skipped while the watcher was busy", read, skipped)
+	}
 	return nil
+}
+
+// latestFrames reads fixed-size YUYV frames from r on a goroutine and keeps
+// only the newest one for Next. ffmpeg passes the board's packed YUYV
+// through untouched (see YUYV); converting every pixel to RGB in ffmpeg
+// cost a whole core at 1080p30.
+type latestFrames struct {
+	mu            sync.Mutex
+	ready         *sync.Cond
+	latest        *YUYV // newest frame not handed out yet
+	spare         *YUYV // a skipped frame's buffer, never handed out: reused
+	err           error
+	read, skipped int
+}
+
+func readLatest(r io.Reader, w, h int) *latestFrames {
+	l := &latestFrames{}
+	l.ready = sync.NewCond(&l.mu)
+	go func() {
+		for {
+			l.mu.Lock()
+			buf := l.spare
+			l.spare = nil
+			l.mu.Unlock()
+			if buf == nil {
+				buf = NewYUYV(w, h)
+			}
+			_, err := io.ReadFull(r, buf.Pix)
+			l.mu.Lock()
+			if err != nil {
+				l.err = err
+				l.ready.Broadcast()
+				l.mu.Unlock()
+				return
+			}
+			l.read++
+			if l.latest != nil {
+				l.spare = l.latest
+				l.skipped++
+			}
+			l.latest = buf
+			l.ready.Signal()
+			l.mu.Unlock()
+		}
+	}()
+	return l
+}
+
+// Next blocks until a frame newer than the last one returned arrives. Once
+// the pipe ends, the last unread frame is still returned, then the error.
+func (l *latestFrames) Next() (image.Image, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for l.latest == nil && l.err == nil {
+		l.ready.Wait()
+	}
+	if img := l.latest; img != nil {
+		l.latest = nil
+		return img, nil
+	}
+	return nil, l.err
+}
+
+func (l *latestFrames) counts() (read, skipped int) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.read, l.skipped
 }
 
 // FileSource replays image files (PNG/JPEG); used for tests and for tuning
